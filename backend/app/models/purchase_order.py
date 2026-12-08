@@ -23,6 +23,9 @@ class PurchaseOrder(Base, TimestampMixin):
     shipping_address = Column(JSON, default=dict, nullable=False)
     submitted_at = Column(DateTime, nullable=True)
     shipped_at = Column(DateTime, nullable=True)
+    # What the supplier actually billed, once their system reports it.
+    actual_freight = Column(Numeric(10, 2), nullable=True)
+    actual_tax = Column(Numeric(10, 2), nullable=True)
 
     # Relationships
     order = relationship("Order", back_populates="purchase_orders")

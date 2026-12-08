@@ -18,6 +18,7 @@ import {
   Ban,
 } from "lucide-react";
 import { fetchApi, Order, OrderDetail, OrderStats, PurchaseOrder } from "@/lib/api";
+import OrderInsight from "@/components/OrderInsight";
 
 interface AutoOrderState {
   enabled: boolean;
@@ -106,14 +107,23 @@ export default function OrdersPage() {
 
   const showFeedback = (type: "success" | "error", message: string) => {
     setFeedback({ type, message });
-    setTimeout(() => setFeedback(null), 4000);
+    // Errors stay on screen until dismissed; only good news goes away by itself.
+    if (type === "success") setTimeout(() => setFeedback((f) => (f?.type === "success" ? null : f)), 4000);
   };
 
-  const loadOrders = async () => {
+  const [pagesShown, setPagesShown] = useState(1);
+  const [totalOrders, setTotalOrders] = useState(0);
+
+  const loadOrders = async (pages = pagesShown) => {
     try {
       const query = selectedStatus !== "ALL" ? `?status=${selectedStatus}&page_size=100` : "?page_size=100";
-      const res = await fetchApi<{ orders: Order[]; total: number }>(`/orders${query}`);
-      setOrders(res.orders);
+      const results = await Promise.all(
+        Array.from({ length: pages }, (_, i) =>
+          fetchApi<{ orders: Order[]; total: number }>(`/orders${query}&page=${i + 1}`)
+        )
+      );
+      setOrders(results.flatMap((r) => r.orders));
+      setTotalOrders(results[0].total);
     } catch (err) {
       console.error("Failed to load orders:", err);
     } finally {
@@ -131,7 +141,8 @@ export default function OrdersPage() {
   };
 
   useEffect(() => {
-    loadOrders();
+    setPagesShown(1);
+    loadOrders(1);
   }, [selectedStatus]);
 
   useEffect(() => {
@@ -209,8 +220,8 @@ export default function OrdersPage() {
   const handleSyncOrders = async () => {
     setSyncing(true);
     try {
-      const res = await fetchApi<{ total_new_orders: number }>("/orders/sync", { method: "POST" });
-      showFeedback("success", `Sync complete: ${res.total_new_orders} new order(s) ingested.`);
+      const res = await fetchApi<{ total_new_orders: number; failed: number; message: string }>("/orders/sync", { method: "POST" });
+      showFeedback(res.failed ? "error" : "success", res.message);
       await Promise.all([loadOrders(), loadStats()]);
     } catch (err: any) {
       showFeedback("error", "Order sync failed: " + err.message);
@@ -431,7 +442,10 @@ export default function OrdersPage() {
           ) : (
             <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />
           )}
-          <span>{feedback.message}</span>
+          <span className="flex-1">{feedback.message}</span>
+          <button onClick={() => setFeedback(null)} aria-label="Dismiss message" className="shrink-0">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -616,6 +630,16 @@ export default function OrdersPage() {
                         <td className="px-4 py-3.5 text-xs text-gray-600">{order.items_count} item(s)</td>
                         <td className="px-4 py-3.5">
                           <StatusBadge status={order.status} />
+                          {order.marketplace_state && !["OPEN", "SHIPPED"].includes(order.marketplace_state) && (
+                            <div className="mt-1 text-[10px] font-semibold text-rose-700">
+                              Marketplace: {order.marketplace_state.replace(/_/g, " ").toLowerCase()}
+                            </div>
+                          )}
+                          {order.ship_by && ["PENDING_ROUTING", "ROUTED", "PO_SUBMITTED"].includes(order.status) && (
+                            <div className={`mt-1 text-[10px] font-semibold ${new Date(order.ship_by) < new Date() ? "text-rose-700" : "text-gray-500"}`}>
+                              Ship by {new Date(order.ship_by).toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                            </div>
+                          )}
                           <AutoOrderNote status={order.auto_order_status} note={order.auto_order_note} />
                         </td>
                         <td className="px-6 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
@@ -714,6 +738,10 @@ export default function OrdersPage() {
                               <div className="text-xs text-gray-500 py-4 text-center">Loading order details...</div>
                             ) : (
                               <div className="space-y-4">
+                                <OrderInsight
+                                  order={detail}
+                                  onChanged={() => { refreshDetail(order.id); loadOrders(); }}
+                                />
                                 {/* Line Items */}
                                 <div>
                                   <h4 className="text-xs font-bold text-gray-700 uppercase tracking-wide mb-2">Line Items</h4>
@@ -854,6 +882,21 @@ export default function OrdersPage() {
             </tbody>
           </table>
         </div>
+        {orders.length < totalOrders && (
+          <div className="p-3 border-t border-gray-100 flex items-center justify-center gap-3 text-xs text-[#767676]">
+            <span>Showing {orders.length} of {totalOrders} orders</span>
+            <button
+              type="button"
+              onClick={() => {
+                setPagesShown(pagesShown + 1);
+                loadOrders(pagesShown + 1);
+              }}
+              className="px-3 py-1.5 rounded-md border border-gray-300 bg-white font-medium text-[#0a0a0a]"
+            >
+              Show older orders
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Add Tracking Modal */}

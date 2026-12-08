@@ -25,7 +25,11 @@ from app.schemas.order import (
     OrderStatsResponse,
     TrackingUpdate,
     PurchaseOrderSubmit,
+    AddressUpdate,
+    ItemLink,
 )
+from app.api.deps import get_current_user
+from app.services.order_checks import check_order, explain_error
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -51,12 +55,15 @@ def _order_to_response(order: Order) -> OrderResponse:
         notes=order.notes,
         auto_order_status=order.auto_order_status,
         auto_order_note=order.auto_order_note,
+        marketplace_state=order.marketplace_state,
+        ship_by=order.ship_by,
+        tax_total=order.tax_total,
         items_count=len(order.items) if order.items else 0,
         created_at=order.created_at,
     )
 
 
-def _order_to_detail(order: Order) -> OrderDetailResponse:
+def _order_to_detail(order: Order, db: Session) -> OrderDetailResponse:
     """Converts an Order model to a full detail response including items, POs, events."""
     items = []
     for item in (order.items or []):
@@ -76,6 +83,7 @@ def _order_to_detail(order: Order) -> OrderDetailResponse:
             supplier_name=item.supplier.name if item.supplier else None,
             status=item.status,
             routing_note=item.routing_note,
+            product_sku=item.product.sku if item.product else None,
         ))
 
     pos = []
@@ -94,6 +102,8 @@ def _order_to_detail(order: Order) -> OrderDetailResponse:
             submitted_at=po.submitted_at,
             shipped_at=po.shipped_at,
             created_at=po.created_at,
+            actual_freight=po.actual_freight,
+            actual_tax=po.actual_tax,
         ))
 
     events = []
@@ -112,6 +122,8 @@ def _order_to_detail(order: Order) -> OrderDetailResponse:
         items=items,
         purchase_orders=pos,
         events=events,
+        details=order.details,
+        issues=check_order(db, order) if order.status in ("PENDING_ROUTING", "ROUTED", "PO_SUBMITTED") else [],
     )
 
 
@@ -218,7 +230,7 @@ def get_order(order_id: int, db: Session = Depends(get_db)):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    return _order_to_detail(order)
+    return _order_to_detail(order, db)
 
 
 # ──────────────────────────────────────────────
@@ -249,9 +261,15 @@ def sync_orders(db: Session = Depends(get_db)):
                 "status": f"error: {str(exc)}"
             })
 
+    failed = [r for r in results if r["status"] != "success"]
+    message = f"{total_ingested} new order(s) downloaded."
+    if failed:
+        message += " Problems: " + " ".join(r["status"].removeprefix("error: ") for r in failed)
     return {
         "total_new_orders": total_ingested,
         "marketplaces": results,
+        "failed": len(failed),
+        "message": message,
     }
 
 
@@ -351,6 +369,9 @@ def submit_purchase_order_live(po_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail=str(e))
     except ConnectionError as e:
         raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        logger.exception(f"Submitting purchase order {po_id} failed")
+        raise HTTPException(status_code=502, detail=explain_error(e, "The supplier", ordering=True))
 
 
 # ──────────────────────────────────────────────
@@ -366,7 +387,9 @@ def update_tracking(order_id: int, payload: TrackingUpdate, db: Session = Depend
             "success": True,
             "status": order.status,
             "tracking_number": payload.tracking_number,
-            "message": f"Tracking updated and pushed to marketplace for Order #{order_id}",
+            "warning": getattr(order, "push_error", None),
+            "message": getattr(order, "push_error", None)
+            or f"Tracking updated and pushed to marketplace for Order #{order_id}",
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -431,3 +454,27 @@ def reopen_order(order_id: int, db: Session = Depends(get_db)):
         return {"success": True, "status": order.status, "message": f"Order #{order_id} reopened"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ──────────────────────────────────────────────
+# Fixing incomplete orders
+# ──────────────────────────────────────────────
+
+@router.put("/{order_id}/address")
+def update_address(order_id: int, payload: AddressUpdate, db: Session = Depends(get_db),
+                   user=Depends(get_current_user)):
+    try:
+        order = OrderService(db).update_shipping_address(order_id, payload.model_dump(), actor=user.email)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _order_to_detail(order, db)
+
+
+@router.put("/{order_id}/items/{item_id}/product")
+def link_item_product(order_id: int, item_id: int, payload: ItemLink, db: Session = Depends(get_db)):
+    try:
+        order = OrderService(db).link_item_to_product(order_id, item_id, payload.sku)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.refresh(order)
+    return _order_to_detail(order, db)

@@ -1,6 +1,7 @@
 import React from "react";
 import "./globals.css";
 import AuthGuard from "@/components/AuthGuard";
+import LoadError from "@/components/LoadError";
 
 export const metadata = {
   title: "سync — Multi-Supplier Dropshipping & Inventory Synchronization",
@@ -25,6 +26,7 @@ export default function RootLayout({
       </head>
       <body className="bg-[#EBEDE7] text-[#1a1a1a] font-sans selection:bg-[#D9720F]/15 selection:text-[#A8560A]">
         <AuthGuard>{children}</AuthGuard>
+        <LoadError />
       </body>
     </html>
   );

@@ -5,14 +5,26 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v
 export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${endpoint}`;
   const token = getToken();
-  const response = await fetch(url, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  let response: Response;
+  const loading = !options.method || options.method === "GET";
+  const fail = (message: string) => {
+    if (loading && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("app:load-error", { detail: message }));
+    }
+    return new Error(message);
+  };
+  try {
+    response = await fetch(url, {
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch (_) {
+    throw fail("Could not reach the app's server. Check your internet connection and try again. If you were saving or ordering something, check whether it went through before repeating it.");
+  }
 
   if (response.status === 401) {
     clearAuth();
@@ -23,14 +35,22 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): 
   }
 
   if (!response.ok) {
-    let errorDetail = "API request failed";
+    let errorDetail = "";
+    const body = await response.text().catch(() => "");
     try {
-      const errJson = await response.json();
-      errorDetail = errJson.detail || JSON.stringify(errJson);
+      const detail = JSON.parse(body).detail;
+      errorDetail = Array.isArray(detail)
+        ? detail.map((d: any) => d?.msg || String(d)).join("; ")
+        : typeof detail === "string" ? detail : "";
     } catch (_) {
-      errorDetail = await response.text();
+      // not JSON: a gateway or proxy error page
     }
-    throw new Error(errorDetail);
+    if (!errorDetail) {
+      errorDetail = response.status === 403
+        ? "Your account is not allowed to do this. Ask an administrator."
+        : `The server could not complete this (error ${response.status}). Try again in a minute; if it keeps happening, tell your administrator.`;
+    }
+    throw fail(errorDetail);
   }
 
   if (response.status === 204) {
@@ -50,6 +70,7 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}): 
 }
 
 export interface Listing {
+  handling_days?: number | null;
   id: number;
   product_id: number;
   product_sku?: string;
@@ -95,6 +116,7 @@ export interface Product {
     base_shipping_charge?: number | null;
     shipping_source?: string | null;
     shipping_status?: string | null;
+    free_freight_eligible?: boolean | null;
     last_seen_at?: string;
   }[];
   created_at: string;
@@ -231,6 +253,7 @@ export interface OrderItem {
   supplier_name?: string | null;
   status: string;
   routing_note?: string | null;
+  product_sku?: string | null;
 }
 
 export interface PurchaseOrder {
@@ -247,6 +270,8 @@ export interface PurchaseOrder {
   submitted_at?: string | null;
   shipped_at?: string | null;
   created_at?: string | null;
+  actual_freight?: number | null;
+  actual_tax?: number | null;
 }
 
 export interface OrderEvent {
@@ -277,12 +302,17 @@ export interface Order {
   auto_order_status?: string | null;
   auto_order_note?: string | null;
   created_at?: string | null;
+  marketplace_state?: string | null;
+  ship_by?: string | null;
+  tax_total?: number | null;
 }
 
 export interface OrderDetail extends Order {
   items: OrderItem[];
   purchase_orders: PurchaseOrder[];
   events: OrderEvent[];
+  details?: Record<string, any> | null;
+  issues?: { code: string; level: "stop" | "warning"; problem: string; fix: string }[];
 }
 
 export interface OrderStats {
@@ -345,6 +375,10 @@ export interface AnalyticsSummary {
   net_profit_total: number;
   gross_margin_pct: number;
   order_count: number;
+  uncosted_orders?: number;
+  uncosted_revenue?: number;
+  sales_tax_total?: number;
+  supplier_tax_total?: number;
   revenue_trend: RevenueTrendPoint[];
   margin_by_supplier: SupplierMargin[];
   top_skus: TopSku[];

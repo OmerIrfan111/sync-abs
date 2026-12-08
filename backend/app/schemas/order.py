@@ -35,6 +35,7 @@ class OrderItemResponse(BaseModel):
     supplier_name: Optional[str] = None
     status: str = "PENDING"
     routing_note: Optional[str] = None
+    product_sku: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -56,6 +57,8 @@ class PurchaseOrderResponse(BaseModel):
     submitted_at: Optional[datetime] = None
     shipped_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
+    actual_freight: Optional[Decimal] = None
+    actual_tax: Optional[Decimal] = None
 
     class Config:
         from_attributes = True
@@ -82,6 +85,9 @@ class OrderResponse(BaseModel):
     auto_order_status: Optional[str] = None
     auto_order_note: Optional[str] = None
     items_count: int = 0
+    marketplace_state: Optional[str] = None
+    ship_by: Optional[datetime] = None
+    tax_total: Optional[Decimal] = None
     created_at: Optional[datetime] = None
 
     class Config:
@@ -93,6 +99,9 @@ class OrderDetailResponse(OrderResponse):
     items: List[OrderItemResponse] = []
     purchase_orders: List[PurchaseOrderResponse] = []
     events: List[OrderEventResponse] = []
+    details: Optional[Dict[str, Any]] = None
+    # Anything stopping or risking this order, in plain language.
+    issues: List[Dict[str, str]] = []
 
 
 class OrderStatsResponse(BaseModel):
@@ -110,6 +119,23 @@ class OrderStatsResponse(BaseModel):
 class TrackingUpdate(BaseModel):
     tracking_number: str
     carrier: Optional[str] = None
+
+
+class AddressUpdate(BaseModel):
+    name: Optional[str] = None
+    company: Optional[str] = None
+    street: Optional[str] = None
+    street2: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    zip: Optional[str] = None
+    country: Optional[str] = None
+    phone: Optional[str] = None
+    email: Optional[str] = None
+
+
+class ItemLink(BaseModel):
+    sku: str
 
 
 class PurchaseOrderSubmit(BaseModel):

@@ -696,6 +696,7 @@ class TDSynnexAdapter(SupplierAdapter):
                     "ShipTo": {
                         "AddressName1": delivery_address.get("deliveryName") or delivery_address.get("attention") or "Customer",
                         "AddressLine1": delivery_address.get("street") or "",
+                        "AddressLine2": delivery_address.get("street2") or "",
                         "City": delivery_address.get("city") or "",
                         "State": delivery_address.get("region") or "",
                         "ZipCode": delivery_address.get("postalCode") or "",

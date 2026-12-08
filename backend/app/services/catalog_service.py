@@ -14,6 +14,8 @@ from app.schemas.supplier import NormalizedProduct
 from app.schemas.product import ProductCreate, ProductUpdate, ProductResponse, SupplierProductInfo
 
 from app.core.image_status import real_images
+from app.services import match_review_service
+from app.services.product_identity import brands_agree, title_similarity
 
 logger = logging.getLogger(__name__)
 
@@ -100,16 +102,36 @@ class CatalogService:
             match_conditions.append(Product.upc == item.upc)
         if _is_real_upc(item.ean):
             match_conditions.append(Product.ean == item.ean)
-        if item.supplier_sku:
-            match_conditions.append(Product.sku == item.supplier_sku)
+        # This supplier's own item number is only meaningful for this supplier:
+        # two distributors can use the same number for unrelated products.
+        if item.supplier_sku and supplier_id is not None:
+            own = (
+                self.db.query(Product)
+                .join(SupplierProduct, SupplierProduct.product_id == Product.id)
+                .filter(SupplierProduct.supplier_id == supplier_id, SupplierProduct.supplier_sku == item.supplier_sku)
+                .first()
+            )
+            if own:
+                return own
 
         candidate = self.db.query(Product).filter(or_(*match_conditions)).first() if match_conditions else None
         if candidate:
             return candidate
 
+        if item.supplier_sku:
+            same_code = self.db.query(Product).filter(Product.sku == item.supplier_sku).first()
+            if same_code and (supplier_id is None or (
+                brands_agree(same_code.brand, item.brand)
+                and (title_similarity(same_code.title, item.title) or 0) >= 0.5
+            )):
+                return same_code
+
         if item.mpn:
             mpn_candidates = self.db.query(Product).filter(Product.mpn == item.mpn).all()
             for cand in mpn_candidates:
+                # Different brands can use the same part number for different things.
+                if not brands_agree(cand.brand, item.brand):
+                    continue
                 if supplier_id is None:
                     return cand
                 existing_sp = (
@@ -132,8 +154,11 @@ class CatalogService:
 
         # 1. If product doesn't exist yet, create canonical product
         if not product:
+            sku = item.supplier_sku
+            if self.db.query(Product.id).filter(Product.sku == sku).first():
+                sku = f"{item.supplier_sku}-S{supplier.id}"
             product = Product(
-                sku=item.supplier_sku,
+                sku=sku,
                 upc=item.upc,
                 ean=item.ean,
                 mpn=item.mpn,
@@ -258,15 +283,28 @@ class CatalogService:
                 ))
                 supplier_prod.stock_status = item.stock_status
 
-            if supplier_prod.base_shipping_charge is None and supplier.default_shipping_charge is not None:
+            if (supplier_prod.base_shipping_charge is None and supplier.default_shipping_charge is not None
+                    and supplier_prod.free_freight_eligible is not False):
                 supplier_prod.base_shipping_charge = supplier.default_shipping_charge
                 supplier_prod.shipping_source = "default"
                 supplier_prod.shipping_status = "valid"
                 supplier_prod.shipping_updated_at = now
 
             supplier_prod.last_seen_at = now
-            supplier_prod.shipping_info = item.shipping_info
+            # Keep a weight learned from the freight lookup if this feed has none.
+            weight = (supplier_prod.shipping_info or {}).get("weight_lbs")
+            supplier_prod.shipping_info = (
+                {**(item.shipping_info or {}), "weight_lbs": weight}
+                if weight and not (item.shipping_info or {}).get("weight_lbs") else item.shipping_info
+            )
             supplier_prod.availability_status = item.availability_status
+
+        # Keep what this supplier calls the item and cross-check it against the others.
+        identity = match_review_service.identity_of(item)
+        if supplier_prod.supplier_identity != identity or supplier_prod.match_status is None:
+            supplier_prod.supplier_identity = identity
+            self.db.flush()
+            match_review_service.evaluate_link(self.db, product, supplier_prod)
 
         branch_inventory = (item.shipping_info or {}).get("branch_inventory")
         if branch_inventory:
@@ -589,6 +627,7 @@ class CatalogService:
                     shipping_source=sp.shipping_source,
                     shipping_status=sp.shipping_status,
                     shipping_updated_at=sp.shipping_updated_at,
+                    free_freight_eligible=sp.free_freight_eligible,
                     last_seen_at=sp.last_seen_at
                 ))
                 # Sentinel quantities are excluded from the real physical
@@ -651,6 +690,7 @@ class CatalogService:
                 shipping_source=sp.shipping_source,
                 shipping_status=sp.shipping_status,
                 shipping_updated_at=sp.shipping_updated_at,
+                free_freight_eligible=sp.free_freight_eligible,
                 last_seen_at=sp.last_seen_at
             ))
             if not unlimited:

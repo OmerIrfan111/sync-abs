@@ -23,6 +23,7 @@ class SupplierProductInfo(BaseModel):
     shipping_source: Optional[str] = None
     shipping_status: Optional[str] = None
     shipping_updated_at: Optional[datetime] = None
+    free_freight_eligible: Optional[bool] = None  # False means the supplier charges freight
     last_seen_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
 

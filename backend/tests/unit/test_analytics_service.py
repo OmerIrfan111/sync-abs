@@ -81,3 +81,18 @@ def test_supplier_scores_reflect_fulfillment_and_cancellations(db_session):
     assert supplier_score["avg_fulfillment_days"] >= 0
     assert supplier_score["cancellation_rate_pct"] == 0.0
     assert supplier_score["routed_item_count"] == 1
+
+
+def test_unrouted_orders_are_not_counted_as_pure_profit(db_session):
+    """Live finding 2026-12-02: 79 unrouted orders showed $5,123 profit at a 100% margin because
+    'no cost yet' was treated as 'free'. Profit and margin must only cover orders with a known cost."""
+    product, supplier, marketplace = _setup_catalog(db_session)
+    OrderService(db_session).ingest_marketplace_orders(marketplace.id)
+
+    summary = AnalyticsService(db_session).get_summary(days=30)
+
+    assert summary["uncosted_orders"] == 1
+    assert summary["uncosted_revenue"] == summary["revenue_total"] > 0
+    assert summary["net_profit_total"] == 0.0
+    assert summary["gross_margin_pct"] == 0.0
+    assert all(point["profit"] == 0.0 for point in summary["revenue_trend"])

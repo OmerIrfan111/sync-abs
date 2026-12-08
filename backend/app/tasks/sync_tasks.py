@@ -262,7 +262,7 @@ def tracking_sync_task():
         synced = 0
         for po in pending_pos:
             try:
-                service.update_tracking(po.order_id, po.tracking_number, po.carrier)
+                service.update_tracking(po.order_id, po.tracking_number, po.carrier, supplier_id=po.supplier_id)
                 synced += 1
             except Exception as exc:
                 logger.error(f"Tracking sync failed for PO {po.po_number}: {exc}")

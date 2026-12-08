@@ -96,7 +96,7 @@ export default function MarketplacesPage() {
 
   const showFeedback = (message: string, type: "success" | "error") => {
     setFeedback({ message, type });
-    setTimeout(() => setFeedback(null), 6000);
+    if (type === "success") setTimeout(() => setFeedback((f) => (f?.type === "success" ? null : f)), 6000);
   };
 
   const handleTestConnection = async (id: number, name: string, hasCredentials: boolean) => {
@@ -309,9 +309,11 @@ export default function MarketplacesPage() {
             : "bg-rose-50 border border-rose-300 text-rose-900"
         }`}>
           {feedback.type === "success" ? <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" /> : <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />}
-          <span>{feedback.message}</span>
+          <span className="flex-1">{feedback.message}</span>
+          <button onClick={() => setFeedback(null)} className="shrink-0 underline">Dismiss</button>
         </div>
       )}
+
 
       {/* Marketplace Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">

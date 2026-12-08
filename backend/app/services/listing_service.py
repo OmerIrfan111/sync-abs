@@ -79,7 +79,30 @@ class ListingService:
                 pass
 
         from app.adapters.registry import get_marketplace_adapter
-        return get_marketplace_adapter(marketplace.adapter_class, credentials=credentials)
+        adapter = get_marketplace_adapter(marketplace.adapter_class, credentials=credentials)
+        adapter.fulfillment_policy_id = marketplace.fulfillment_policy_id
+        return adapter
+
+    def apply_handling_time(self, listing: Listing) -> Optional[str]:
+        """
+        Sends the listing's handling time (its own, else the marketplace
+        default) to the marketplace. Returns an explanation if that failed;
+        the listing itself stays as it is.
+        """
+        marketplace = listing.marketplace
+        days = listing.handling_days if listing.handling_days is not None else marketplace.handling_days
+        if days is None or marketplace.adapter_class == "LiveEBayAdapter" and listing.handling_days is None:
+            return None  # eBay's default comes from the shipping policy used when publishing
+        adapter = self.get_adapter_for_marketplace(marketplace)
+        if not hasattr(adapter, "set_handling_days"):
+            return None
+        try:
+            adapter.set_handling_days(listing.product.sku, days)
+        except Exception as exc:
+            from app.services.order_checks import explain_error
+            return (f"'{listing.product.sku}' is listed on {marketplace.name}, but the {days}-day handling time "
+                    f"was not applied. {explain_error(exc, marketplace.name)}")
+        return None
 
     def reconcile_marketplace_listings(self, marketplace: Marketplace, adapter) -> int:
         """
@@ -141,7 +164,16 @@ class ListingService:
         self.db.commit()
         return synced_count
 
-    def publish_product_to_marketplace(
+    def publish_product_to_marketplace(self, *args, **kwargs) -> Listing:
+        """Publishes (see _publish) and then applies the handling time."""
+        listing = self._publish(*args, **kwargs)
+        problem = self.apply_handling_time(listing)
+        if problem:
+            from app.services.alerts_service import raise_alert
+            raise_alert(self.db, "LISTING_ERROR", problem)
+        return listing
+
+    def _publish(
         self,
         product_id: int,
         marketplace_id: int,
@@ -153,6 +185,7 @@ class ListingService:
         custom_weight_lbs: Optional[Decimal] = None,
         allow_upc_override: bool = False,
         actor_email: Optional[str] = None,
+        allow_unknown_freight: bool = False,
     ) -> Listing:
         """
         Publishes a canonical product to a selected marketplace channel.
@@ -227,17 +260,30 @@ class ListingService:
             raise ValueError(upc_check.message)
 
         best_sp = selection_service.select_best_supplier(product)
+        if not best_sp and product.supplier_products:
+            raise ValueError(
+                f"Cannot publish {product.sku}: none of its supplier offers can be used right now (the supplier is "
+                "switched off, the offer is out of date, or it is flagged under Suppliers > Product mismatches)."
+            )
         supplier_cost = best_sp.cost if best_sp else Decimal("0.00")
-        supplier_stock = best_sp.qty_available if best_sp else sum(sp.qty_available for sp in product.supplier_products)
+        supplier_stock = best_sp.qty_available if best_sp else 0
 
         # Feature 1: Shipping charge resolution & guard against shipping_unknown
         shipping_charge = None
         if best_sp:
             shipping_charge, shipping_status = shipping_service.resolve_shipping_charge(best_sp)
-            if shipping_status == "shipping_unknown" or shipping_charge is None:
+            if allow_unknown_freight and best_sp.free_freight_eligible is False and shipping_charge is None:
+                shipping_charge = Decimal("0.00")  # staff saw the warning and chose to list
+            elif shipping_status == "shipping_unknown" or shipping_charge is None:
+                if best_sp.free_freight_eligible is False:
+                    raise ValueError(
+                        f"Cannot publish {product.sku}: not free freight. Check D&H's website for the charge, "
+                        "enter it under D&H freight on the Suppliers page, then publish again."
+                    )
                 raise ValueError(
                     f"Cannot publish product {product.sku}: shipping charge is unknown ('shipping_unknown'). "
-                    "Products must not be published with wrong or unknown shipping costs."
+                    "Products must not be published with wrong or unknown shipping costs. "
+                    "Set the supplier's shipping charge on the Rules page."
                 )
 
         # Calculate initial listed quantity applying safety buffer & zero floor (Spec Section 14)
@@ -261,6 +307,11 @@ class ListingService:
                 shipping_charge=shipping_charge
             )
 
+        if price <= 0:
+            raise ValueError(
+                f"Cannot publish {product.sku}: the selling price works out to $0.00 because no supplier "
+                "cost is on file. Type a selling price."
+            )
         target_status = inventory_service.determine_listing_status(quantity, oos_action)
 
         # A PENDING listing's async feed hasn't resolved yet (Walmart's
@@ -414,6 +465,7 @@ class ListingService:
                     updated_shipping["weight_lbs"] = real_weight
                     target_sp.shipping_info = updated_shipping
                     self.db.commit()
+            adapter.product_brand = product.brand
             try:
                 adapter_result = adapter.create_listing(
                     sku=product.sku,
@@ -683,21 +735,32 @@ class ListingService:
             pricing_service = PricingService(self.db)
 
             best_sp = selection_service.select_best_supplier(product)
-            supplier_stock = best_sp.qty_available if best_sp else sum(sp.qty_available for sp in product.supplier_products)
+            supplier_stock = best_sp.qty_available if best_sp else 0
             supplier_cost = best_sp.cost if best_sp else Decimal("0.00")
+            if supplier_stock <= 0:
+                raise ValueError(
+                    f"Cannot reactivate {product.sku}: no supplier has it in stock right now, "
+                    "so reactivating it could sell something you cannot ship."
+                )
 
             calculated_qty, _ = inventory_service.calculate_marketplace_quantity(
                 supplier_quantity=supplier_stock,
                 product_id=product.id
             )
-            # If calculated_qty is 0 but product has stock, default to at least 1 or stock
-            active_qty = calculated_qty if calculated_qty > 0 else (supplier_stock if supplier_stock > 0 else 1)
+            if calculated_qty <= 0:
+                raise ValueError(
+                    f"Cannot reactivate {product.sku}: only {supplier_stock} in stock, which your stock safety "
+                    "buffer (Rules page) holds back."
+                )
+            active_qty = calculated_qty
 
-            price = listing.selling_price if listing.selling_price > 0 else pricing_service.calculate_price(
+            # The cost may have risen while it was hidden: never come back below the rules.
+            price = max(listing.selling_price, pricing_service.calculate_price(
                 cost=supplier_cost,
                 product_id=product.id,
-                marketplace_id=listing.marketplace_id
-            )
+                marketplace_id=listing.marketplace_id,
+                shipping_charge=best_sp.base_shipping_charge
+            ))
 
             adapter = self.get_adapter_for_marketplace(listing.marketplace)
             if listing.external_listing_id:
@@ -782,26 +845,40 @@ class ListingService:
             product_id=product.id
         )
 
+        shipping = best_sp.base_shipping_charge if best_sp else None
+        freight_unknown = bool(best_sp and best_sp.free_freight_eligible is False and shipping is None)
+
         updated = []
+        failure = None
         for l in listings:
             target_price = pricing_service.calculate_price(
                 cost=supplier_cost,
                 product_id=product.id,
-                marketplace_id=l.marketplace_id
+                marketplace_id=l.marketplace_id,
+                shipping_charge=shipping
             )
+            if freight_unknown:
+                # Without a freight figure, never drop below what staff chose.
+                target_price = max(target_price, l.selling_price)
+            if not best_sp or target_price <= 0:
+                target_price = None  # no trustworthy cost: leave the price, only stop selling
             target_status = inventory_service.determine_listing_status(
                 marketplace_qty=target_qty,
                 oos_action=oos_action,
                 current_status=l.status
             )
 
-            up = self.update_listing_on_marketplace(
-                l.id,
-                new_price=target_price,
-                new_qty=target_qty,
-                new_status=target_status
-            )
-            updated.append(up)
+            try:
+                updated.append(self.update_listing_on_marketplace(
+                    l.id,
+                    new_price=target_price,
+                    new_qty=target_qty,
+                    new_status=target_status
+                ))
+            except Exception as exc:
+                failure = exc  # one store being down must not leave the others unsynced
+        if failure:
+            raise failure
         return updated
 
     def reconcile_pending_async_listings(self) -> Dict[str, int]:

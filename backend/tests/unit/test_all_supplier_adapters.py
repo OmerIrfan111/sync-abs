@@ -51,13 +51,13 @@ def test_live_adapters_do_not_inherit_from_mock(adapter_cls):
 @pytest.mark.parametrize("adapter_cls", LIVE_SUPPLIER_CLASSES)
 def test_live_adapters_inventory_and_price_endpoints_are_honest_stubs(adapter_cls):
     """
-    Neither adapter implements a standalone inventory/price refresh (the real
-    sync pipeline gets both inline from fetch_catalog()). These must raise
-    NotImplementedError, not silently return fabricated mock data.
+    Neither adapter does a whole-catalog inventory/price refresh (the sync gets
+    both inline from fetch_catalog()). Those must raise NotImplementedError,
+    not return fabricated mock data. Stock for specific items is supported.
     """
     adapter = adapter_cls()
     with pytest.raises(NotImplementedError):
-        adapter.fetch_inventory(["SOME-SKU"])
+        adapter.fetch_inventory()
     with pytest.raises(NotImplementedError):
         adapter.fetch_price_changes()
 

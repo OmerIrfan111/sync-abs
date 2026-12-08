@@ -15,17 +15,18 @@ class ListingCreate(ListingBase):
 class ListingPublishRequest(BaseModel):
     product_id: int
     marketplace_id: int
-    custom_price: Optional[Decimal] = None
-    custom_qty: Optional[int] = None
+    custom_price: Optional[Decimal] = Field(None, gt=0)
+    custom_qty: Optional[int] = Field(None, ge=0)
     custom_title: Optional[str] = None
     custom_description: Optional[str] = None
     custom_image_url: Optional[str] = None
-    custom_weight_lbs: Optional[Decimal] = None
+    custom_weight_lbs: Optional[Decimal] = Field(None, gt=0)
+    allow_unknown_freight: bool = False  # staff accepted the "not free freight" warning
 
 class ListingUpdate(BaseModel):
-    selling_price: Optional[Decimal] = None
-    listed_qty: Optional[int] = None
-    status: Optional[str] = None
+    selling_price: Optional[Decimal] = Field(None, gt=0)
+    listed_qty: Optional[int] = Field(None, ge=0)
+    status: Optional[str] = Field(None, pattern=r"^(ACTIVE|PAUSED|WITHDRAWN|UNAVAILABLE|OUT_OF_STOCK)$")
 
 class ListingResponse(BaseModel):
     id: int
@@ -38,6 +39,7 @@ class ListingResponse(BaseModel):
     status: str
     selling_price: Decimal
     listed_qty: int
+    handling_days: Optional[int] = None
     last_updated_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime

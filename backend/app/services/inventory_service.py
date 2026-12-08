@@ -13,14 +13,14 @@ class InventoryService:
         if product_id:
             rule = self.db.query(InventoryRule).filter(
                 InventoryRule.product_id == product_id
-            ).first()
+            ).order_by(InventoryRule.id.desc()).first()
             if rule:
                 return rule
 
         # Global rule (product_id is null)
         rule = self.db.query(InventoryRule).filter(
             InventoryRule.product_id.is_(None)
-        ).first()
+        ).order_by(InventoryRule.id.desc()).first()
         return rule
 
     def calculate_marketplace_quantity(

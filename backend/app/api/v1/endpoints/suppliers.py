@@ -38,6 +38,7 @@ def get_suppliers(
 def create_supplier(
     payload: SupplierCreate,
     db: Session = Depends(get_db),
+    _: object = Depends(require_role("admin")),
 ):
     existing = db.query(Supplier).filter(Supplier.name == payload.name).first()
     if existing:
@@ -92,7 +93,11 @@ def get_supplier(supplier_id: int, db: Session = Depends(get_db)):
     )
 
 @router.put("/{supplier_id}", response_model=SupplierResponse)
-def update_supplier(supplier_id: int, payload: SupplierUpdate, db: Session = Depends(get_db)):
+def update_supplier(supplier_id: int, payload: SupplierUpdate, db: Session = Depends(get_db),
+                    user=Depends(get_current_user)):
+    sensitive = (payload.name, payload.adapter_class, payload.credentials)
+    if any(v is not None for v in sensitive) and not (user.is_superuser or user.role == "admin"):
+        raise HTTPException(status_code=403, detail="Only an admin can change a supplier's connection details.")
     supplier = db.query(Supplier).filter(Supplier.id == supplier_id).first()
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier not found")
@@ -109,8 +114,11 @@ def update_supplier(supplier_id: int, payload: SupplierUpdate, db: Session = Dep
         from datetime import datetime, timezone
         supplier.default_shipping_charge = payload.default_shipping_charge
         # Feature: Sets base_shipping_charge for all this supplier's existing products
+        # Not over a figure someone typed, nor over an item that carries freight.
         db.query(SupplierProduct).filter(
-            SupplierProduct.supplier_id == supplier.id
+            SupplierProduct.supplier_id == supplier.id,
+            SupplierProduct.free_freight_eligible.isnot(False),
+            (SupplierProduct.shipping_source.is_(None)) | (SupplierProduct.shipping_source != "manual"),
         ).update({
             SupplierProduct.base_shipping_charge: payload.default_shipping_charge,
             SupplierProduct.shipping_status: "valid",
@@ -149,12 +157,9 @@ def test_supplier_connection(supplier_id: int, db: Session = Depends(get_db)):
     if not supplier:
         raise HTTPException(status_code=404, detail="Supplier not found")
 
-    if not supplier.credentials_encrypted and not supplier.adapter_class.startswith("Mock"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"No account credentials configured for {supplier.name}. Real distributor API/FTP credentials are required to verify live connection."
-        )
-
+    # Credentials may live in the database OR in the server's environment (that
+    # is where production keeps them, and what syncing uses), so don't refuse up
+    # front: the adapter itself raises a clear error when it truly has none.
     service = SyncService(db)
     adapter = service.get_adapter_for_supplier(supplier)
     try:

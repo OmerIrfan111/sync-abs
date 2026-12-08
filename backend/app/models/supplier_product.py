@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Numeric, DateTime, JSON, ForeignKey
+from sqlalchemy import Column, Integer, String, Numeric, DateTime, JSON, ForeignKey, Boolean, Text
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 from app.models.base import TimestampMixin
@@ -20,6 +20,13 @@ class SupplierProduct(Base, TimestampMixin):
     shipping_status = Column(String(50), default="valid", nullable=False)  # "valid", "shipping_unknown"
     shipping_updated_at = Column(DateTime, nullable=True)
     last_seen_at = Column(DateTime, nullable=True)
+    # D&H: whether the item ships free (None = not checked / supplier doesn't say)
+    free_freight_eligible = Column(Boolean, nullable=True)
+    freight_checked_at = Column(DateTime, nullable=True)
+    # What THIS supplier calls the item, to cross-check against the others.
+    supplier_identity = Column(JSON, nullable=True)
+    match_status = Column(String(20), nullable=True)  # None/ok, "conflict", "confirmed"
+    match_issue = Column(Text, nullable=True)
 
     product = relationship("Product", back_populates="supplier_products")
     supplier = relationship("Supplier", back_populates="supplier_products")

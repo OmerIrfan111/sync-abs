@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import {
   Search,
@@ -21,6 +21,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { fetchApi, Product, Listing } from "@/lib/api";
+import PublishWarning, { checkBeforePublish, PublishCheck } from "@/components/PublishWarning";
 
 // Lists and previews use the small (~500px) rendition when one is stored;
 // the full-size original (often ~1 MB) is kept for marketplace uploads.
@@ -76,6 +77,7 @@ export default function CatalogPage() {
   const [weightLookupNote, setWeightLookupNote] = useState<string | null>(null);
   const [showDrawerContentEdit, setShowDrawerContentEdit] = useState<boolean>(false);
   const [publishError, setPublishError] = useState<string | null>(null);
+  const [pendingPublish, setPendingPublish] = useState<{ check: PublishCheck; proceed: () => void } | null>(null);
 
   // -- Photo picker --
   const [imageSuggestions, setImageSuggestions] = useState<string[]>([]);
@@ -157,7 +159,6 @@ export default function CatalogPage() {
       setTimeout(() => setImageSaveSuccess(null), 4000);
     } catch (err: any) {
       setPublishError("Failed to save image: " + err.message);
-      setTimeout(() => setPublishError(null), 8000);
     } finally {
       setSavingImage(false);
     }
@@ -171,11 +172,24 @@ export default function CatalogPage() {
     customDescription?: string,
     customImageUrl?: string,
     customWeightLbs?: number,
+    warningAccepted?: boolean,
   ) => {
     setPublishingId(product.id);
     setPublishSuccess(null);
     setPublishError(null);
     try {
+      if (!warningAccepted) {
+        const check = await checkBeforePublish(product.id);
+        if (check.warnings.length > 0) {
+          setPendingPublish({
+            check,
+            proceed: () =>
+              handlePublishToChannel(product, targetMarketplaceId, customPrice, customTitle, customDescription,
+                customImageUrl, customWeightLbs, true),
+          });
+          return;
+        }
+      }
       const channel = marketplaces.find((m) => m.id === targetMarketplaceId);
       const channelName = channel ? channel.name : "Your Store";
       const isUpdate = (existingListingsMap[product.id] || []).some(
@@ -192,6 +206,7 @@ export default function CatalogPage() {
           custom_description: customDescription?.trim() || undefined,
           custom_image_url: customImageUrl || undefined,
           custom_weight_lbs: customWeightLbs !== undefined && !isNaN(customWeightLbs) && customWeightLbs > 0 ? customWeightLbs : undefined,
+          allow_unknown_freight: warningAccepted === true,
         }),
       });
       const priceText =
@@ -206,7 +221,6 @@ export default function CatalogPage() {
       await loadListingsMap();
     } catch (err: any) {
       setPublishError(err.message || "Action failed. Please try again.");
-      setTimeout(() => setPublishError(null), 8000);
     } finally {
       setPublishingId(null);
     }
@@ -218,6 +232,12 @@ export default function CatalogPage() {
    */
   const handleOpenProductDrawer = (product: Product, currentListingsMap: typeof existingListingsMap, currentMarketplaces: typeof marketplaces, currentChannelId: number) => {
     setSelectedProduct(product);
+    // Refreshes supplier details (including D&H free freight) for the open product.
+    fetchApi<Product>(`/products/${product.id}`)
+      .then((fresh) =>
+        setSelectedProduct((prev) => (prev?.id === fresh.id ? { ...prev, supplier_products: fresh.supplier_products } : prev))
+      )
+      .catch(() => {});
     setDrawerCustomTitle(product.title || "");
     setDrawerCustomDescription(product.description || "");
     setShowDrawerContentEdit(false);
@@ -275,11 +295,13 @@ export default function CatalogPage() {
         prev.map((p) => (p.id === productId ? { ...p, is_enabled: !nextEnabled } : p))
       );
       setPublishError("Could not save this change: " + err.message);
-      setTimeout(() => setPublishError(null), 8000);
     }
   };
 
+  const latestLoad = useRef(0);
+
   const loadProducts = async () => {
+    const mine = ++latestLoad.current;
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -302,13 +324,14 @@ export default function CatalogPage() {
         total_pages: number;
       }>(`/products?${params.toString()}`);
 
+      if (mine !== latestLoad.current) return;
       setProducts(res.items);
       setTotal(res.total);
       setTotalPages(res.total_pages);
     } catch (err) {
       console.error("Failed to load catalog products:", err);
     } finally {
-      setLoading(false);
+      if (mine === latestLoad.current) setLoading(false);
     }
   };
 
@@ -356,8 +379,9 @@ export default function CatalogPage() {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setPage(1);
-    loadProducts();
+    // Changing the page reloads by itself; only reload by hand when already on page 1.
+    if (page !== 1) setPage(1);
+    else loadProducts();
   };
 
   const clearFilters = () => {
@@ -406,7 +430,7 @@ export default function CatalogPage() {
             />
           </form>
           <button
-            onClick={() => { setPage(1); loadProducts(); }}
+            onClick={() => { if (page !== 1) setPage(1); else loadProducts(); }}
             className="px-6 py-2.5 bg-[#0a0a0a] hover:bg-[#222222] text-white rounded-lg text-sm font-medium transition-all shrink-0"
           >
             Find Products
@@ -470,7 +494,7 @@ export default function CatalogPage() {
             <input
               type="number" min="0" step="0.01" placeholder="Min"
               value={minPrice} onChange={(e) => setMinPrice(e.target.value)}
-              onBlur={() => { setPage(1); loadProducts(); }}
+              onBlur={() => { if (page !== 1) setPage(1); else loadProducts(); }}
               className="w-14 text-xs text-[#1a1a1a] focus:outline-none"
             />
             <span className="text-[#767676] text-[11px]">-</span>
@@ -478,7 +502,7 @@ export default function CatalogPage() {
             <input
               type="number" min="0" step="0.01" placeholder="Max"
               value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)}
-              onBlur={() => { setPage(1); loadProducts(); }}
+              onBlur={() => { if (page !== 1) setPage(1); else loadProducts(); }}
               className="w-14 text-xs text-[#1a1a1a] focus:outline-none"
             />
           </div>
@@ -1010,7 +1034,6 @@ export default function CatalogPage() {
                           setCustomImageUrlInput("");
                         } else {
                           setPublishError("Please enter a valid URL starting with http:// or https://");
-                          setTimeout(() => setPublishError(null), 8000);
                         }
                       }}
                       disabled={!customImageUrlInput.trim() || savingImage}
@@ -1099,7 +1122,12 @@ export default function CatalogPage() {
                                   <span className="text-[10px] text-[#767676] block lowercase">{sp.shipping_source || "base"}</span>
                                 </span>
                               ) : (
-                                <span className="text-gray-400">$0.00</span>
+                                <span className="text-gray-400">{sp.free_freight_eligible === false ? "Not known" : "$0.00"}</span>
+                              )}
+                              {sp.free_freight_eligible === false && (
+                                <span className="mt-1 block max-w-[170px] rounded border border-amber-300 bg-amber-50 px-1.5 py-1 text-[10px] font-semibold text-amber-900">
+                                  Not free freight.{sp.shipping_source !== "manual" && " Check D&H website."}
+                                </span>
                               )}
                             </td>
                             <td className="px-3.5 py-2.5 font-bold text-[#0a0a0a]">
@@ -1165,7 +1193,6 @@ export default function CatalogPage() {
                         setPublishError(
                           `This product's UPC isn't matchable to anything in Walmart's catalog, so a listing attempt would fail. Walmart only supports creating an offer by matching an existing catalog item — this GTIN doesn't have one. Submission was not sent.`
                         );
-                        setTimeout(() => setPublishError(null), 10000);
                         return;
                       }
                     } catch (err: any) {
@@ -1429,6 +1456,17 @@ export default function CatalogPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {pendingPublish && (
+        <PublishWarning
+          check={pendingPublish.check}
+          onCancel={() => setPendingPublish(null)}
+          onContinue={() => {
+            setPendingPublish(null);
+            pendingPublish.proceed();
+          }}
+        />
       )}
     </div>
   );

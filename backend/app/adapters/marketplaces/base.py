@@ -76,6 +76,12 @@ class MarketplaceAdapter(ABC):
             f"{self.__class__.__name__} does not implement live order fetching."
         )
 
+    def fetch_orders_by_ids(self, order_ids: List[str]) -> List[Dict[str, Any]]:
+        """Current state of specific orders (same shape as fetch_orders)."""
+        raise NotImplementedError(
+            f"{self.__class__.__name__} does not implement order refresh."
+        )
+
     def update_tracking(self, marketplace_order_id: str, tracking_number: str, carrier: str) -> bool:
         """
         Push shipment tracking information to the marketplace for a specific

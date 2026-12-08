@@ -11,7 +11,8 @@ from app.api.v1.endpoints import (
     rules,
     marketplaces,
     orders,
-    analytics
+    analytics,
+    operations
 )
 
 api_router = APIRouter()
@@ -34,5 +35,4 @@ api_router.include_router(sync_logs.router, prefix="/sync-logs", tags=["Sync Log
 api_router.include_router(errors.router, prefix="/errors", tags=["Errors & Alerts"], dependencies=authenticated)
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"], dependencies=authenticated)
 api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytics"], dependencies=authenticated)
-
-
+api_router.include_router(operations.router, prefix="/operations", tags=["Handling, Freight & Mismatches"], dependencies=authenticated)

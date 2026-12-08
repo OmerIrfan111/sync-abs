@@ -125,10 +125,20 @@ export default function AnalyticsPage() {
       </div>
 
       {/* Data caveat notice */}
-      {summary && summary.order_count > 0 && summary.margin_by_supplier.length === 0 && (
+      {summary && (summary.uncosted_orders ?? 0) > 0 && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-          <span>Orders in this window haven&apos;t been routed to a supplier yet, so supplier cost is $0 and profit is overstated. Route them from the Orders page for accurate margins.</span>
+          <span>
+            {summary.uncosted_orders} of {summary.order_count} orders (${(summary.uncosted_revenue ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} revenue) have no supplier cost yet because they haven&apos;t been routed and ordered. They are counted in revenue but left out of profit and margin, so those figures only cover orders with a known cost.
+          </span>
+        </div>
+      )}
+
+      {/* Tax */}
+      {summary && ((summary.sales_tax_total ?? 0) > 0 || (summary.supplier_tax_total ?? 0) > 0) && (
+        <div className="p-3 rounded-lg bg-white border border-gray-200 text-xs text-gray-700 flex flex-wrap gap-x-6 gap-y-1">
+          <span>Sales tax charged to buyers: <strong>${Number(summary.sales_tax_total ?? 0).toFixed(2)}</strong> (collected and paid to the state by the marketplace; not part of your revenue)</span>
+          <span>Tax billed to you by suppliers: <strong>${Number(summary.supplier_tax_total ?? 0).toFixed(2)}</strong></span>
         </div>
       )}
 

@@ -29,10 +29,11 @@ def get_current_user(
         if user_id is None:
             raise credentials_exception
         token_data = TokenPayload(sub=user_id)
-    except JWTError:
+        account_id = int(token_data.sub)
+    except (JWTError, ValueError, TypeError):
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == int(token_data.sub)).first()
+    user = db.query(User).filter(User.id == account_id).first()
     if user is None:
         raise credentials_exception
     if not user.is_active:

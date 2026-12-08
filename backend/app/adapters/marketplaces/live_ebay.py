@@ -146,9 +146,11 @@ class LiveEBayAdapter(MarketplaceAdapter):
         self.test_connection()
 
         # Extract brand for eBay required item specifics
-        brand = "Generic"
+        brand = getattr(self, "product_brand", None) or "Generic"
         t_lower = (title or "").lower()
-        if "anker" in t_lower:
+        if brand != "Generic":
+            pass
+        elif "anker" in t_lower:
             brand = "Anker"
         elif "corsair" in t_lower:
             brand = "Corsair"
@@ -195,7 +197,7 @@ class LiveEBayAdapter(MarketplaceAdapter):
 
         # Automatically publish live consumer offer to assign real eBay Item Number
         live_listing_id = self._publish_offer_if_possible(sku, price, quantity)
-        external_id = live_listing_id or f"ebay_live_{sku}"
+        external_id = live_listing_id
 
         return {
             "external_listing_id": external_id,
@@ -239,12 +241,11 @@ class LiveEBayAdapter(MarketplaceAdapter):
                 pass
 
             # 2. Use seller's active fulfillment, payment, and return policies
-            fulfillment_id = "137419252015"
+            fulfillment_id = getattr(self, "fulfillment_policy_id", None) or "137419252015"
             payment_id = "240485170015"
             return_id = "246630508015"
 
-            # 3. Create or update offer
-            offer_url = f"{self.base_url}/sell/inventory/v1/offer"
+            # 3. Create the offer, or update the one already there for this SKU
             offer_payload = {
                 "sku": sku,
                 "marketplaceId": "EBAY_US",
@@ -264,24 +265,82 @@ class LiveEBayAdapter(MarketplaceAdapter):
                 },
                 "merchantLocationKey": "default_warehouse"
             }
-            offer_req = urllib.request.Request(offer_url, data=json.dumps(offer_payload).encode(), method="POST", headers=self._get_auth_header())
-            with urllib.request.urlopen(offer_req, timeout=10) as off_resp:
-                off_data = json.loads(off_resp.read().decode())
-                offer_id = off_data.get("offerId")
+            existing = self._find_offer(sku)
+            if existing:
+                offer_id = existing["offerId"]
+                self._api("PUT", f"/sell/inventory/v1/offer/{offer_id}", offer_payload)
+                listing_id = (existing.get("listing") or {}).get("listingId")
+                if existing.get("status") == "PUBLISHED" and listing_id:
+                    return str(listing_id)
+            else:
+                offer_id = self._api("POST", "/sell/inventory/v1/offer", offer_payload).get("offerId")
 
-            if offer_id:
-                # 4. Publish offer to make it active on eBay
-                pub_url = f"{self.base_url}/sell/inventory/v1/offer/{offer_id}/publish"
-                pub_req = urllib.request.Request(pub_url, data=b"", method="POST", headers=self._get_auth_header())
-                with urllib.request.urlopen(pub_req, timeout=12) as pub_resp:
-                    pub_data = json.loads(pub_resp.read().decode())
-                    listing_id = pub_data.get("listingId")
-                    if listing_id:
-                        logger.info(f"Successfully published live eBay offer! Listing ID: {listing_id}")
-                        return str(listing_id)
-        except Exception as e:
-            logger.warning(f"Notice on eBay offer publish (inventory item preserved): {e}")
-        return None
+            # 4. Publish offer to make it active on eBay
+            listing_id = self._api("POST", f"/sell/inventory/v1/offer/{offer_id}/publish").get("listingId")
+            if not listing_id:
+                raise RuntimeError("eBay accepted the request but returned no listing number.")
+            logger.info(f"Successfully published live eBay offer! Listing ID: {listing_id}")
+            return str(listing_id)
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"eBay did not publish the listing (HTTP {err.code}): {detail}") from err
+
+    def _api(self, method: str, path: str, payload: Optional[dict] = None) -> dict:
+        self._refresh_access_token_if_needed()
+        data = json.dumps(payload).encode() if payload is not None else (b"" if method == "POST" else None)
+        req = urllib.request.Request(self.base_url + path, data=data, method=method, headers=self._get_auth_header())
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body.strip() else {}
+
+    def _find_offer(self, sku: str) -> Optional[dict]:
+        try:
+            offers = self._api("GET", f"/sell/inventory/v1/offer?sku={urllib.parse.quote(sku, safe='')}").get("offers")
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                return None
+            raise
+        return offers[0] if offers else None
+
+    # ── Handling time (eBay keeps it on the shipping policy) ──
+
+    def list_shipping_policies(self) -> list:
+        data = self._api("GET", "/sell/account/v1/fulfillment_policy?marketplace_id=EBAY_US")
+        return [
+            {
+                "id": p.get("fulfillmentPolicyId"),
+                "name": p.get("name"),
+                "handling_days": (p.get("handlingTime") or {}).get("value"),
+            }
+            for p in data.get("fulfillmentPolicies", [])
+        ]
+
+    def set_policy_handling_days(self, policy_id: str, days: int) -> None:
+        """Changes handling time on a shipping policy. Affects EVERY listing that uses it."""
+        path = f"/sell/account/v1/fulfillment_policy/{urllib.parse.quote(str(policy_id), safe='')}"
+        try:
+            policy = self._api("GET", path)
+            policy.pop("fulfillmentPolicyId", None)
+            policy["handlingTime"] = {"value": int(days), "unit": "DAY"}
+            self._api("PUT", path, policy)
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"eBay refused the handling time change (HTTP {err.code}): {detail}") from err
+
+    def set_handling_days(self, sku: str, days: int) -> None:
+        """Moves one listing to a shipping policy that has this handling time."""
+        policy = next((p for p in self.list_shipping_policies() if p["handling_days"] == int(days)), None)
+        if not policy:
+            raise ValueError(
+                f"No eBay shipping policy has {days} day(s) handling time. Create one in eBay "
+                "(Account settings > Business policies), or change your policy's time on the Rules page."
+            )
+        offer = self._find_offer(sku)
+        if not offer:
+            raise ValueError(f"eBay has no offer for SKU {sku}, so its handling time can't be set from here.")
+        offer.setdefault("listingPolicies", {})["fulfillmentPolicyId"] = policy["id"]
+        body = {k: v for k, v in offer.items() if k not in ("offerId", "listing", "status")}
+        self._api("PUT", f"/sell/inventory/v1/offer/{offer['offerId']}", body)
 
     def update_inventory(self, external_listing_id: str, sku: str, quantity: int) -> bool:
         """Updates live stock quantity on eBay (PUT /sell/inventory/v1/inventory_item/{sku})."""
@@ -396,98 +455,184 @@ class LiveEBayAdapter(MarketplaceAdapter):
 
     def fetch_orders(self, since_datetime=None) -> list:
         """
-        Fetches new/unshipped orders from eBay Sell Fulfillment API.
+        Fetches unshipped orders from eBay's Sell Fulfillment API, following
+        every page.
         GET /sell/fulfillment/v1/order?filter=orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}
         """
-        self._refresh_access_token_if_needed()
-
         filter_str = "orderfulfillmentstatus:{NOT_STARTED|IN_PROGRESS}"
         url = f"{self.base_url}/sell/fulfillment/v1/order?filter={urllib.parse.quote(filter_str)}&limit=50"
+        orders: list = []
+        for _ in range(20):  # 1000 orders is far beyond one polling window
+            data = self._get_orders_page(url)
+            orders.extend(self._normalize_order(o) for o in data.get("orders", []))
+            url = data.get("next")
+            if not url:
+                break
+        logger.info(f"Fetched {len(orders)} orders from eBay ({self.environment})")
+        return orders
 
+    def fetch_orders_by_ids(self, order_ids: list) -> list:
+        """Current state of specific orders, including shipped/cancelled ones."""
+        orders: list = []
+        for i in range(0, len(order_ids), 50):
+            ids = ",".join(urllib.parse.quote(str(x), safe="") for x in order_ids[i:i + 50])
+            data = self._get_orders_page(f"{self.base_url}/sell/fulfillment/v1/order?orderIds={ids}")
+            orders.extend(self._normalize_order(o) for o in data.get("orders", []))
+        return orders
+
+    def _get_orders_page(self, url: str, retried: bool = False) -> dict:
+        self._refresh_access_token_if_needed()
         try:
             req = urllib.request.Request(url, headers=self._get_auth_header())
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                data = json.loads(resp.read().decode())
-                orders = []
-
-                for ebay_order in data.get("orders", []):
-                    order_id = ebay_order.get("orderId", "")
-                    buyer = ebay_order.get("buyer", {})
-                    payment = ebay_order.get("paymentSummary", {})
-                    pricing = ebay_order.get("pricingSummary", {})
-
-                    # Extract shipping address
-                    fulfillment_start = ebay_order.get("fulfillmentStartInstructions", [])
-                    ship_to = {}
-                    if fulfillment_start:
-                        ship_to_ref = fulfillment_start[0].get("shippingStep", {}).get("shipTo", {})
-                        contact = ship_to_ref.get("contactAddress", {})
-                        ship_to = {
-                            "name": ship_to_ref.get("fullName", ""),
-                            "street": contact.get("addressLine1", ""),
-                            "city": contact.get("city", ""),
-                            "state": contact.get("stateOrProvince", ""),
-                            "zip": contact.get("postalCode", ""),
-                            "country": contact.get("countryCode", "US"),
-                        }
-
-                    # Extract order total
-                    total_val = pricing.get("total", {}).get("value", "0")
-                    fee_val = "0"
-                    for payment_item in payment.get("payments", []):
-                        for fee in payment_item.get("totalFeeAmount", {}).get("value", "0"):
-                            pass
-                    # Use totalMarketplaceFee if available
-                    fee_val = pricing.get("totalMarketplaceFee", {}).get("value", "0")
-
-                    # Parse line items
-                    items = []
-                    for line in ebay_order.get("lineItems", []):
-                        items.append({
-                            "item_id": line.get("lineItemId", ""),
-                            "sku": line.get("sku", ""),
-                            "title": line.get("title", ""),
-                            "quantity": int(line.get("quantity", 1)),
-                            "unit_price": Decimal(str(line.get("lineItemCost", {}).get("value", "0"))),
-                        })
-
-                    # Parse order creation date
-                    ordered_at = None
-                    creation_date = ebay_order.get("creationDate", "")
-                    if creation_date:
-                        try:
-                            from datetime import datetime
-                            ordered_at = datetime.fromisoformat(creation_date.replace("Z", "+00:00"))
-                        except Exception:
-                            pass
-
-                    orders.append({
-                        "order_id": order_id,
-                        "buyer_username": buyer.get("username", ""),
-                        "buyer_name": ship_to.get("name", ""),
-                        "shipping_address": ship_to,
-                        "order_total": Decimal(str(total_val)),
-                        "marketplace_fees": Decimal(str(fee_val)),
-                        "currency": pricing.get("total", {}).get("currency", "USD"),
-                        "ordered_at": ordered_at,
-                        "items": items,
-                    })
-
-                logger.info(f"Fetched {len(orders)} orders from eBay ({self.environment})")
-                return orders
-
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode())
         except urllib.error.HTTPError as err:
-            if err.code == 401:
-                if self._refresh_access_token_if_needed():
-                    return self.fetch_orders(since_datetime)
+            if err.code == 401 and not retried and self._refresh_access_token_if_needed():
+                return self._get_orders_page(url, retried=True)
             err_body = err.read().decode("utf-8", errors="ignore")
             logger.error(f"eBay fetch_orders failed (HTTP {err.code}): {err_body}")
             raise ConnectionError(f"eBay Orders API error ({err.code}): {err_body}")
-        except Exception as exc:
-            logger.error(f"eBay fetch_orders error: {exc}")
-            raise
 
-    def update_tracking(self, marketplace_order_id: str, tracking_number: str, carrier: str) -> bool:
+    @staticmethod
+    def _money(node) -> Decimal:
+        return Decimal(str((node or {}).get("value") or "0"))
+
+    @staticmethod
+    def _parse_date(value):
+        if not value:
+            return None
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    def _normalize_order(self, order: dict) -> dict:
+        buyer = order.get("buyer") or {}
+        payment = order.get("paymentSummary") or {}
+        pricing = order.get("pricingSummary") or {}
+        lines = order.get("lineItems") or []
+        start = (order.get("fulfillmentStartInstructions") or [{}])[0]
+        step = start.get("shippingStep") or {}
+        ship_to_ref = step.get("shipTo") or {}
+        contact = ship_to_ref.get("contactAddress") or {}
+        registration = buyer.get("buyerRegistrationAddress") or {}
+
+        ship_to = {}
+        if ship_to_ref:
+            ship_to = {
+                "name": ship_to_ref.get("fullName", ""),
+                "company": ship_to_ref.get("companyName", ""),
+                "street": contact.get("addressLine1", ""),
+                "street2": contact.get("addressLine2", ""),
+                "city": contact.get("city", ""),
+                "state": contact.get("stateOrProvince", ""),
+                "zip": contact.get("postalCode", ""),
+                "country": contact.get("countryCode", "US"),
+                "phone": (ship_to_ref.get("primaryPhone") or {}).get("phoneNumber", ""),
+                "email": ship_to_ref.get("email", ""),
+            }
+
+        collected = sum(
+            (self._money(t.get("amount")) for line in lines for t in (line.get("ebayCollectAndRemitTaxes") or [])),
+            Decimal("0"),
+        )
+        other_tax = sum(
+            (self._money(t.get("amount")) for line in lines for t in (line.get("taxes") or [])),
+            Decimal("0"),
+        )
+        tax = collected or other_tax
+
+        cancel_state = (order.get("cancelStatus") or {}).get("cancelState")
+        payment_status = order.get("orderPaymentStatus")
+        if cancel_state == "CANCELED":
+            state = "CANCELLED"
+        elif payment_status == "FULLY_REFUNDED":
+            state = "REFUNDED"
+        elif cancel_state == "IN_PROGRESS":
+            state = "CANCEL_REQUESTED"
+        elif payment_status in ("PENDING", "FAILED"):
+            state = "UNPAID"
+        elif order.get("orderFulfillmentStatus") == "FULFILLED":
+            state = "SHIPPED"
+        else:
+            state = "OPEN"
+
+        ship_dates = [
+            self._parse_date((line.get("lineItemFulfillmentInstructions") or {}).get("shipByDate"))
+            for line in lines
+        ]
+        ship_by = min((d for d in ship_dates if d), default=None)
+        paid = (payment.get("payments") or [{}])[0]
+        total = self._money(pricing.get("total"))
+        fee = self._money(order.get("totalMarketplaceFee"))  # top-level field, not inside pricingSummary
+
+        details = {
+            "buyer": {
+                "username": buyer.get("username", ""),
+                "name": registration.get("fullName") or ship_to.get("name", ""),
+                "email": registration.get("email") or ship_to.get("email", ""),
+                "phone": (registration.get("primaryPhone") or {}).get("phoneNumber") or ship_to.get("phone", ""),
+            },
+            "delivery": {
+                "service": step.get("shippingServiceCode"),
+                "ship_by": ship_by.isoformat() if ship_by else None,
+                "deliver_from": start.get("minEstimatedDeliveryDate"),
+                "deliver_to": start.get("maxEstimatedDeliveryDate"),
+            },
+            "payment": {
+                "status": payment_status,
+                "method": paid.get("paymentMethod"),
+                "paid_at": paid.get("paymentDate"),
+            },
+            "money": {
+                "subtotal": str(self._money(pricing.get("priceSubtotal"))),
+                "shipping_charged": str(self._money(pricing.get("deliveryCost"))),
+                "discount": str(self._money(pricing.get("priceDiscount"))),
+                "tax": str(tax),
+                "tax_collected_by": "eBay (collected and paid to the state by eBay)" if collected else None,
+                "total": str(total),
+                "marketplace_fee": str(fee),
+                "payout": str(self._money(payment.get("totalDueSeller"))),
+                "refunded": str(sum((self._money(r.get("amount")) for r in (payment.get("refunds") or [])), Decimal("0"))),
+            },
+            "refs": {
+                "order_id": order.get("orderId"),
+                "sales_record": order.get("salesRecordReference"),
+            },
+            "buyer_note": order.get("buyerCheckoutNotes"),
+        }
+
+        items = [
+            {
+                "item_id": line.get("lineItemId", ""),
+                "sku": line.get("sku", ""),
+                "title": line.get("title", ""),
+                "quantity": int(line.get("quantity", 1)),
+                # eBay's lineItemCost is for the whole line, not one unit.
+                "unit_price": (self._money(line.get("lineItemCost")) / max(1, int(line.get("quantity", 1)))).quantize(Decimal("0.01")),
+            }
+            for line in lines
+        ]
+
+        return {
+            "order_id": order.get("orderId", ""),
+            "buyer_username": buyer.get("username", ""),
+            "buyer_name": ship_to.get("name", ""),
+            "shipping_address": ship_to,
+            "order_total": total,
+            "marketplace_fees": fee,
+            "currency": (pricing.get("total") or {}).get("currency", "USD"),
+            "ordered_at": self._parse_date(order.get("creationDate")),
+            "items": items,
+            "details": details,
+            "marketplace_state": state,
+            "ship_by": ship_by,
+            "tax_total": tax,
+        }
+
+    def update_tracking(self, marketplace_order_id: str, tracking_number: str, carrier: str,
+                        line_item_ids: Optional[List[str]] = None) -> bool:
         """
         Pushes shipment tracking to eBay via Sell Fulfillment API.
         POST /sell/fulfillment/v1/order/{orderId}/shipping_fulfillment
@@ -509,6 +654,8 @@ class LiveEBayAdapter(MarketplaceAdapter):
             "trackingNumber": tracking_number,
             "shippingCarrierCode": ebay_carrier,
         }
+        if line_item_ids:  # only part of the order is in this parcel
+            payload["lineItems"] = [{"lineItemId": line_id} for line_id in line_item_ids]
 
         try:
             data = json.dumps(payload).encode("utf-8")

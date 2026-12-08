@@ -26,7 +26,7 @@ class PricingService:
             rule = self.db.query(PricingRule).filter(
                 PricingRule.product_id == product_id,
                 PricingRule.marketplace_id == marketplace_id
-            ).first()
+            ).order_by(PricingRule.id.desc()).first()
             if rule:
                 return rule
 
@@ -35,7 +35,7 @@ class PricingService:
             rule = self.db.query(PricingRule).filter(
                 PricingRule.product_id == product_id,
                 PricingRule.marketplace_id.is_(None)
-            ).first()
+            ).order_by(PricingRule.id.desc()).first()
             if rule:
                 return rule
 
@@ -44,7 +44,7 @@ class PricingService:
             rule = self.db.query(PricingRule).filter(
                 PricingRule.product_id.is_(None),
                 PricingRule.marketplace_id == marketplace_id
-            ).first()
+            ).order_by(PricingRule.id.desc()).first()
             if rule:
                 return rule
 
@@ -52,7 +52,7 @@ class PricingService:
         rule = self.db.query(PricingRule).filter(
             PricingRule.product_id.is_(None),
             PricingRule.marketplace_id.is_(None)
-        ).first()
+        ).order_by(PricingRule.id.desc()).first()
         return rule
 
     def calculate_price(

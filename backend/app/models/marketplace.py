@@ -16,6 +16,8 @@ class Marketplace(Base, TimestampMixin):
     # Null means unknown/not tracked (e.g. static tokens, or a token issued
     # before this tracking existed).
     credentials_expires_at = Column(DateTime, nullable=True)
+    handling_days = Column(Integer, nullable=True)  # default handling time for listings
+    fulfillment_policy_id = Column(String(60), nullable=True)  # eBay shipping policy used for new listings
 
     listings = relationship("Listing", back_populates="marketplace", cascade="all, delete-orphan")
     pricing_rules = relationship("PricingRule", back_populates="marketplace", cascade="all, delete-orphan")

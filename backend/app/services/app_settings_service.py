@@ -81,3 +81,28 @@ def get_backup_status(db: Session) -> dict:
         "status": _get(db, KEY_BACKUP_STATUS),
         "detail": _get(db, KEY_BACKUP_DETAIL),
     }
+
+
+KEY_FREIGHT_PER_LB = "dandh_freight_per_lb"
+KEY_FREIGHT_MINIMUM = "dandh_freight_minimum"
+
+
+@dataclass
+class FreightConfig:
+    per_lb: Optional[Decimal]
+    minimum: Decimal
+
+
+def get_freight_config(db: Session) -> FreightConfig:
+    per_lb = _get(db, KEY_FREIGHT_PER_LB)
+    return FreightConfig(
+        per_lb=Decimal(per_lb) if per_lb else None,
+        minimum=Decimal(_get(db, KEY_FREIGHT_MINIMUM) or "0"),
+    )
+
+
+def set_freight_config(db: Session, per_lb: Optional[Decimal], minimum: Optional[Decimal]) -> FreightConfig:
+    _put(db, KEY_FREIGHT_PER_LB, str(per_lb) if per_lb else "")
+    _put(db, KEY_FREIGHT_MINIMUM, str(minimum or 0))
+    db.commit()
+    return get_freight_config(db)

@@ -1,3 +1,4 @@
+from app.services.product_identity import is_usable
 from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy.orm import Session
@@ -26,7 +27,7 @@ class SupplierSelectionService:
         """
         supplier_products: List[SupplierProduct] = [
             sp for sp in product.supplier_products
-            if sp.availability_status == "ACTIVE" and sp.supplier and sp.supplier.is_active
+            if sp.availability_status == "ACTIVE" and sp.supplier and sp.supplier.is_active and is_usable(sp)
         ]
 
         if not supplier_products:
@@ -40,7 +41,7 @@ class SupplierSelectionService:
         if not selection_rule:
             configured_priority = self.db.query(SupplierPriority).filter(
                 SupplierPriority.product_id == product.id
-            ).first()
+            ).order_by(SupplierPriority.id.desc()).first()
             if configured_priority and configured_priority.selection_rule:
                 selection_rule = configured_priority.selection_rule
             else:
@@ -105,7 +106,7 @@ class SupplierSelectionService:
 
         supplier_products = [
             sp for sp in product.supplier_products
-            if sp.availability_status == "ACTIVE" and sp.supplier and sp.supplier.is_active
+            if sp.availability_status == "ACTIVE" and sp.supplier and sp.supplier.is_active and is_usable(sp)
         ]
         if not supplier_products:
             return None

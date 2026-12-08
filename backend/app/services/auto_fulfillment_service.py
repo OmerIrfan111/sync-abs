@@ -12,6 +12,7 @@ from app.models.purchase_order import PurchaseOrder
 from app.models.supplier import Supplier
 from app.models.supplier_product import SupplierProduct
 from app.services.order_service import OrderService
+from app.services import order_checks
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,13 @@ class AutoFulfillmentService:
             )
 
     def _run(self, order_id: int, config) -> str:
+        order = self.orders._get_order(order_id)
+        # Cancelled, unpaid, bad address etc.: hold before touching any supplier.
+        early = [i for i in order_checks.check_order(self.db, order)
+                 if i["level"] == order_checks.STOP and i["code"] not in ("item_not_linked", "supplier_mismatch")]
+        if early:
+            return self._finish(order_id, "HELD", order_checks.sentence(early))
+
         order = self.orders.route_order(order_id)
         items = list(order.items)
 
@@ -106,6 +114,10 @@ class AutoFulfillmentService:
             problem = self._stock_problem(item)
             if problem:
                 return self._finish(order_id, "HELD", problem)
+
+        problems = order_checks.auto_blockers(order_checks.check_order(self.db, order))
+        if problems:
+            return self._finish(order_id, "HELD", order_checks.sentence(problems))
 
         pos = [(p.id, p.po_number, p.supplier_id) for p in self.orders.create_purchase_orders(order_id)]
 
@@ -160,7 +172,8 @@ class AutoFulfillmentService:
             adapter = SyncService(self.db).get_adapter_for_supplier(supplier)
             live_qty = adapter.fetch_inventory([sp.supplier_sku]).get(str(sp.supplier_sku))
         except Exception as exc:
-            return f"Could not verify {supplier.name}'s live stock for '{item.title}' ({exc})."
+            return (f"Could not verify {supplier.name}'s live stock for '{item.title}'. "
+                    f"{order_checks.explain_error(exc, supplier.name)}")
         if live_qty is None:
             return f"Could not verify {supplier.name}'s live stock for '{item.title}'."
         if int(live_qty) < item.quantity:

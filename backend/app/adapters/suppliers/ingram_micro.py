@@ -285,6 +285,7 @@ class IngramMicroAdapter(SupplierAdapter):
                                 self._skipped_items.append({
                                     "sku": sku,
                                     "reason": "No real-time price returned by Ingram Micro for this item",
+                                    "answered": bool(pa_item),
                                 })
                                 continue
 
@@ -409,10 +410,16 @@ class IngramMicroAdapter(SupplierAdapter):
             raise ConnectionError(f"Ingram Micro Connection Error: {exc}") from exc
 
     def fetch_inventory(self, skus: Optional[List[str]] = None) -> Dict[str, int]:
-        raise NotImplementedError(
-            "Ingram Micro inventory-only refresh is not implemented; use fetch_catalog(), "
-            "which returns live quantities inline. Not currently called by the sync pipeline."
-        )
+        """Live stock for specific part numbers (used to verify stock right before ordering)."""
+        if not skus:
+            raise NotImplementedError("Ingram Micro live stock lookup needs specific part numbers.")
+        found = self.fetch_price_and_availability([str(s) for s in skus])
+        result: Dict[str, int] = {}
+        for part_number, entry in found.items():
+            qty = (entry.get("availability") or {}).get("totalAvailability")
+            if qty is not None:
+                result[part_number] = max(0, int(qty))
+        return result
 
     def fetch_price_changes(self) -> Dict[str, Decimal]:
         raise NotImplementedError(
@@ -472,6 +479,7 @@ class IngramMicroAdapter(SupplierAdapter):
             "shipToAddress": {
                 "companyName": ship_to_address.get("name") or "",
                 "addressLine1": ship_to_address.get("street") or ship_to_address.get("street1") or "",
+                "addressLine2": ship_to_address.get("street2") or "",
                 "city": ship_to_address.get("city") or "",
                 "state": ship_to_address.get("state") or ship_to_address.get("region") or "",
                 "postalCode": ship_to_address.get("zip") or ship_to_address.get("postalCode") or "",
@@ -597,6 +605,7 @@ class IngramMicroAdapter(SupplierAdapter):
                 "contact": end_user_name,
                 "companyName": end_user_name,
                 "addressLine1": delivery_address.get("street", ""),
+                "addressLine2": delivery_address.get("street2", ""),
                 "city": delivery_address.get("city", ""),
                 "state": delivery_address.get("region", ""),
                 "postalCode": delivery_address.get("postalCode", ""),
@@ -608,6 +617,7 @@ class IngramMicroAdapter(SupplierAdapter):
                 "contact": end_user_name,
                 "companyName": end_user_name,
                 "addressLine1": delivery_address.get("street", ""),
+                "addressLine2": delivery_address.get("street2", ""),
                 "city": delivery_address.get("city", ""),
                 "state": delivery_address.get("region", ""),
                 "postalCode": delivery_address.get("postalCode", ""),

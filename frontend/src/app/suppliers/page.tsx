@@ -1,4 +1,5 @@
 "use client";
+import { FreightPanel, MismatchPanel } from "@/components/SupplierChecks";
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
@@ -447,6 +448,8 @@ export default function SuppliersPage() {
           })
         )}
       </div>
+      <FreightPanel />
+      <MismatchPanel />
     </div>
   );
 }

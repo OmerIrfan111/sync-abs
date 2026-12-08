@@ -15,6 +15,7 @@ import {
   Trash2
 } from "lucide-react";
 import { fetchApi, Listing } from "@/lib/api";
+import PublishWarning, { checkBeforePublish, PublishCheck } from "@/components/PublishWarning";
 
 
 const STATIC_ALL_TAB = { id: "ALL", name: "All Stores" };
@@ -58,8 +59,14 @@ export default function ListingsPage() {
 
   const loadListings = async () => {
     try {
-      const res = await fetchApi<{ items: Listing[]; total: number }>("/listings?page=1&page_size=100");
-      setListings(res.items);
+      // Every page: the store tabs and counts are worked out from this list.
+      const all: Listing[] = [];
+      for (let page = 1; ; page++) {
+        const res = await fetchApi<{ items: Listing[]; total: number }>(`/listings?page=${page}&page_size=100`);
+        all.push(...res.items);
+        if (res.items.length === 0 || all.length >= res.total) break;
+      }
+      setListings(all);
     } catch (err) {
       console.error("Failed to load listings:", err);
     } finally {
@@ -81,17 +88,25 @@ export default function ListingsPage() {
     loadMarketplaces();
   }, []);
 
-  const handleToggleHide = async (listing: Listing) => {
+  const [pendingRelist, setPendingRelist] = useState<{ check: PublishCheck; listing: Listing } | null>(null);
+
+  const handleToggleHide = async (listing: Listing, warningAccepted?: boolean) => {
     const shouldHide = listing.status === "ACTIVE";
     const actionEndpoint = shouldHide ? `/listings/${listing.id}/withdraw` : `/listings/${listing.id}/reactivate`;
     try {
+      if (!shouldHide && !warningAccepted) {
+        const check = await checkBeforePublish(listing.product_id);
+        if (check.warnings.length > 0) {
+          setPendingRelist({ check, listing });
+          return;
+        }
+      }
       await fetchApi(actionEndpoint, { method: "POST" });
       setFeedback(shouldHide ? "Product is now hidden from buyers." : "Product is now live on your store!");
       setTimeout(() => setFeedback(null), 3500);
       await loadListings();
     } catch (err: any) {
       setFeedbackError("Action failed: " + err.message);
-      setTimeout(() => setFeedbackError(null), 8000);
     }
   };
 
@@ -110,10 +125,9 @@ export default function ListingsPage() {
       } else {
         setFeedback(`Live on ${listing.marketplace_name || "the store"}: ${r.status || "confirmed present"}.`);
       }
-      setTimeout(() => { setFeedback(null); setFeedbackError(null); }, 8000);
+      setTimeout(() => setFeedback(null), 8000);
     } catch (err: any) {
       setFeedbackError("Could not check real status: " + err.message);
-      setTimeout(() => setFeedbackError(null), 8000);
     } finally {
       setCheckingStatusId(null);
     }
@@ -129,7 +143,6 @@ export default function ListingsPage() {
       await loadListings();
     } catch (err: any) {
       setFeedbackError("Failed to remove product: " + err.message);
-      setTimeout(() => setFeedbackError(null), 8000);
     } finally {
       setDeletingListingId(null);
     }
@@ -190,7 +203,8 @@ export default function ListingsPage() {
       {feedbackError && (
         <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-900 flex items-center gap-2 text-xs font-semibold">
           <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
-          <span>{feedbackError}</span>
+          <span className="flex-1">{feedbackError}</span>
+          <button onClick={() => setFeedbackError(null)} className="shrink-0 underline">Dismiss</button>
         </div>
       )}
 
@@ -434,6 +448,17 @@ export default function ListingsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {pendingRelist && (
+        <PublishWarning
+          check={pendingRelist.check}
+          onCancel={() => setPendingRelist(null)}
+          onContinue={() => {
+            setPendingRelist(null);
+            handleToggleHide(pendingRelist.listing, true);
+          }}
+        />
       )}
     </div>
   );

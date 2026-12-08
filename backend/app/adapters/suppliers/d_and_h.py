@@ -311,6 +311,7 @@ class DAndHAdapter(SupplierAdapter):
                                 self._skipped_items.append({
                                     "sku": sku,
                                     "reason": "No real-time price/availability returned by D&H for this item",
+                                    "answered": bool(pa),
                                 })
                                 _funnel_pa_missing += 1
                                 continue
@@ -540,7 +541,7 @@ class DAndHAdapter(SupplierAdapter):
                 "address": {
                     "country": delivery_address.get("country", "US"),
                     "city": delivery_address.get("city", ""),
-                    "street": delivery_address.get("street", ""),
+                    "street": ", ".join(p for p in (delivery_address.get("street"), delivery_address.get("street2")) if p),
                     "postalCode": delivery_address.get("postalCode", ""),
                     "region": delivery_address.get("region", ""),
                 },
@@ -597,7 +598,16 @@ class DAndHAdapter(SupplierAdapter):
             logger.warning(f"D&H shipment status check failed for order {supplier_order_id}: {exc}")
             return None
 
-        for shipment in (data.get("shipments") or []):
+        shipments = data.get("shipments") or []
+        # What D&H actually billed: shipments[].shipping.freightAmount and
+        # shipments[].totals.totalTax (both in their published schema).
+        charges = {
+            "freight_amount": self._sum_amounts((s.get("shipping") or {}).get("freightAmount") for s in shipments),
+            "tax_total": self._sum_amounts((s.get("totals") or {}).get("totalTax") for s in shipments),
+        }
+        charges = {k: v for k, v in charges.items() if v is not None}
+
+        for shipment in shipments:
             for manifest in (shipment.get("manifests") or []):
                 tracking_number = manifest.get("trackingNumber")
                 if tracking_number:
@@ -605,14 +615,55 @@ class DAndHAdapter(SupplierAdapter):
                         "tracking_number": tracking_number,
                         "carrier": manifest.get("carrier"),
                         "shipped_at": manifest.get("shipmentDate"),
+                        **charges,
                     }
-        return None
+        return charges or None
+
+    @staticmethod
+    def _sum_amounts(values) -> Optional[Decimal]:
+        found = []
+        for value in values:
+            try:
+                if value not in (None, ""):
+                    found.append(Decimal(str(value)))
+            except ArithmeticError:
+                continue
+        return sum(found) if found else None
+
+    def fetch_item_freight_info(self, item_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Whether D&H ships this item free, plus its shipping weight. Only the
+        Customer Order Management item endpoint returns isFreeFreightEligible
+        (the Catalog API used for sync does not; verified live 2026-12-08).
+        """
+        if not self.is_live():
+            return None
+        url = (f"{self.order_mgmt_base_url}/customers/{self.account_number}/items/"
+               f"{urllib.parse.quote(str(item_id), safe='')}")
+        req = urllib.request.Request(url, headers=self._get_headers(), method="GET")
+        try:
+            with urllib.request.urlopen(req, context=ssl.create_default_context(), timeout=20) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            if err.code in (404, 422):
+                return {"free_freight_eligible": None, "weight_lbs": None}
+            raise
+        weight = (data.get("shippingDimensions") or {}).get("weight")
+        return {
+            "free_freight_eligible": data.get("isFreeFreightEligible"),
+            "weight_lbs": float(weight) if weight else None,
+        }
 
     def fetch_inventory(self, skus: Optional[List[str]] = None) -> Dict[str, int]:
-        raise NotImplementedError(
-            "D&H inventory-only refresh is not implemented; use fetch_catalog(), "
-            "which returns live quantities inline. Not currently called by the sync pipeline."
-        )
+        """Live stock for specific items (used to verify stock right before ordering)."""
+        if not skus:
+            raise NotImplementedError("D&H live stock lookup needs specific item numbers.")
+        found = self.fetch_price_and_availability([str(s) for s in skus])
+        return {
+            item_id: int(entry["totalAvailableQuantity"])
+            for item_id, entry in found.items()
+            if entry.get("totalAvailableQuantity") is not None
+        }
 
     def fetch_price_changes(self) -> Dict[str, Decimal]:
         raise NotImplementedError(

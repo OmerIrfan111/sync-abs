@@ -91,6 +91,12 @@ def create_pricing_rule(
         if schedule:
             marketplace_fee = schedule.fee_percentage
 
+    # One rule per product/store: saving again replaces what was there.
+    db.query(PricingRule).filter(
+        PricingRule.product_id == payload.product_id,
+        PricingRule.marketplace_id == payload.marketplace_id,
+    ).delete(synchronize_session=False)
+
     rule = PricingRule(
         product_id=payload.product_id,
         marketplace_id=payload.marketplace_id,
@@ -311,6 +317,10 @@ def create_inventory_rule(
         prod = db.query(Product).filter(Product.id == payload.product_id).first()
         if not prod:
             raise HTTPException(status_code=404, detail="Product not found")
+
+    db.query(InventoryRule).filter(
+        InventoryRule.product_id == payload.product_id
+    ).delete(synchronize_session=False)
 
     rule = InventoryRule(
         product_id=payload.product_id,

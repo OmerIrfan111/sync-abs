@@ -32,6 +32,7 @@ import {
   ProductRestriction,
   Marketplace
 } from "@/lib/api";
+import HandlingTime from "@/components/HandlingTime";
 
 export default function RulesPage() {
   const [loading, setLoading] = useState(true);
@@ -154,7 +155,7 @@ export default function RulesPage() {
 
   const showFeedback = (message: string, type: "success" | "error") => {
     setFeedback({ message, type });
-    setTimeout(() => setFeedback(null), 5000);
+    if (type === "success") setTimeout(() => setFeedback((f) => (f?.type === "success" ? null : f)), 5000);
   };
 
   const handleSaveGlobalRules = async (e: React.FormEvent) => {
@@ -353,7 +354,8 @@ export default function RulesPage() {
             : "bg-rose-50 border border-rose-300 text-rose-900"
         }`}>
           {feedback.type === "success" ? <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" /> : <AlertCircle className="h-4 w-4 text-rose-600 shrink-0" />}
-          <span>{feedback.message}</span>
+          <span className="flex-1">{feedback.message}</span>
+          <button onClick={() => setFeedback(null)} className="shrink-0 underline">Dismiss</button>
         </div>
       )}
 
@@ -429,6 +431,8 @@ export default function RulesPage() {
           })}
         </div>
       </div>
+
+      <HandlingTime marketplaces={marketplaces} />
 
       {/* Main Profit Form */}
       <form onSubmit={handleSaveGlobalRules} className="space-y-6">

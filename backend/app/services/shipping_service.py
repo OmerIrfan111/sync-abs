@@ -31,6 +31,16 @@ class ShippingService:
         now = datetime.now(timezone.utc)
         live_charge: Optional[Decimal] = None
 
+        from app.services import freight_service
+        if freight_service.is_dandh(supplier_product.supplier):
+            freight_service.refresh_flag(self.db, supplier_product)
+        if supplier_product.free_freight_eligible is False or supplier_product.shipping_source == freight_service.MANUAL:
+            freight = freight_service.apply_to_supplier_product(self.db, supplier_product)
+            self.db.commit()
+            if freight.amount is None:
+                return None, "shipping_unknown"
+            return freight.amount, freight.source
+
         if not force_history_fallback:
             supplier = self.db.query(Supplier).filter(Supplier.id == supplier_product.supplier_id).first()
             if supplier:

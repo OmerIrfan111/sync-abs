@@ -74,6 +74,8 @@ class AnalyticsService:
         revenue_total = Decimal("0")
         cost_total = Decimal("0")
         fees_total = Decimal("0")
+        uncosted_orders = 0
+        uncosted_revenue = Decimal("0")
         revenue_by_day: Dict[str, Dict[str, Decimal]] = {}
         margin_by_supplier: Dict[int, Dict[str, Any]] = {}
         sku_stats: Dict[str, Dict[str, Any]] = {}
@@ -85,6 +87,12 @@ class AnalyticsService:
 
         for order in orders:
             order_cost = Decimal("0")
+            # Profit is only real once the supplier cost is known. An order that has not been
+            # routed/ordered yet has no cost, and counting it as pure profit overstates margin.
+            order_costed = bool(order.items) and all(i.supplier_cost is not None for i in order.items)
+            if not order_costed:
+                uncosted_orders += 1
+                uncosted_revenue += order.order_total
             for item in order.items:
                 # shipping_cost is currently always null (see class docstring) —
                 # included here so it flows through automatically once a real
@@ -92,7 +100,7 @@ class AnalyticsService:
                 item_cost = (item.supplier_cost or Decimal("0")) * item.quantity + (item.shipping_cost or Decimal("0"))
                 order_cost += item_cost
 
-                if item.supplier_id:
+                if item.supplier_id and item.supplier_cost is not None:
                     entry = margin_by_supplier.setdefault(item.supplier_id, {
                         "supplier_id": item.supplier_id,
                         "revenue": Decimal("0"),
@@ -107,34 +115,43 @@ class AnalyticsService:
                     "title": item.title or sku_key,
                     "units_sold": 0,
                     "revenue": Decimal("0"),
+                    "known_revenue": Decimal("0"),
                     "cost": Decimal("0"),
                 })
                 sku_entry["units_sold"] += item.quantity
                 sku_entry["revenue"] += item.unit_price * item.quantity
-                sku_entry["cost"] += item_cost
+                if item.supplier_cost is not None:
+                    sku_entry["known_revenue"] += item.unit_price * item.quantity
+                    sku_entry["cost"] += item_cost
 
                 category = product_categories.get(item.product_id, "Uncategorized") if item.product_id else "Uncategorized"
                 cat_entry = category_stats.setdefault(category, {
                     "category": category,
                     "units_sold": 0,
                     "revenue": Decimal("0"),
+                    "known_revenue": Decimal("0"),
                     "cost": Decimal("0"),
                 })
                 cat_entry["units_sold"] += item.quantity
                 cat_entry["revenue"] += item.unit_price * item.quantity
-                cat_entry["cost"] += item_cost
+                if item.supplier_cost is not None:
+                    cat_entry["known_revenue"] += item.unit_price * item.quantity
+                    cat_entry["cost"] += item_cost
 
             revenue_total += order.order_total
-            cost_total += order_cost
-            fees_total += order.marketplace_fees or Decimal("0")
+            if order_costed:
+                cost_total += order_cost
+                fees_total += order.marketplace_fees or Decimal("0")
 
             day_key = (order.ordered_at or order.created_at).date().isoformat()
             day_entry = revenue_by_day.setdefault(day_key, {"revenue": Decimal("0"), "profit": Decimal("0")})
             day_entry["revenue"] += order.order_total
-            day_entry["profit"] += order.order_total - order_cost - (order.marketplace_fees or Decimal("0"))
+            if order_costed:
+                day_entry["profit"] += order.order_total - order_cost - (order.marketplace_fees or Decimal("0"))
 
-        net_profit_total = revenue_total - cost_total - fees_total
-        gross_margin_pct = float((net_profit_total / revenue_total * 100)) if revenue_total > 0 else 0.0
+        costed_revenue = revenue_total - uncosted_revenue
+        net_profit_total = costed_revenue - cost_total - fees_total
+        gross_margin_pct = float((net_profit_total / costed_revenue * 100)) if costed_revenue > 0 else 0.0
 
         revenue_trend = [
             {
@@ -164,7 +181,7 @@ class AnalyticsService:
         for vals in sku_stats.values():
             revenue = vals["revenue"]
             cost = vals["cost"]
-            profit = revenue - cost
+            profit = vals["known_revenue"] - cost  # only sales whose cost is known count toward profit
             top_skus.append({
                 "sku": vals["sku"],
                 "title": vals["title"],
@@ -178,13 +195,14 @@ class AnalyticsService:
         category_table = []
         for vals in category_stats.values():
             revenue = vals["revenue"]
+            known = vals["known_revenue"]
             cost = vals["cost"]
-            margin_pct = float((revenue - cost) / revenue * 100) if revenue > 0 else 0.0
+            margin_pct = float((known - cost) / known * 100) if known > 0 else 0.0
             category_table.append({
                 "category": vals["category"],
                 "units_sold": vals["units_sold"],
                 "revenue": float(revenue),
-                "profit": float(revenue - cost),
+                "profit": float(known - cost),
                 "margin_pct": round(margin_pct, 2),
             })
         category_table.sort(key=lambda x: x["revenue"], reverse=True)
@@ -200,6 +218,10 @@ class AnalyticsService:
             "net_profit_total": float(net_profit_total),
             "gross_margin_pct": round(gross_margin_pct, 2),
             "order_count": len(orders),
+            "uncosted_orders": uncosted_orders,
+            "sales_tax_total": float(sum((o.tax_total or Decimal("0") for o in orders), Decimal("0"))),
+            "supplier_tax_total": float(sum((po.actual_tax or Decimal("0") for o in orders for po in o.purchase_orders), Decimal("0"))),
+            "uncosted_revenue": float(uncosted_revenue),
             "revenue_trend": revenue_trend,
             "margin_by_supplier": margin_table,
             "top_skus": top_skus,

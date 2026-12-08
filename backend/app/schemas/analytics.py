@@ -50,6 +50,10 @@ class AnalyticsSummary(BaseModel):
     net_profit_total: float
     gross_margin_pct: float
     order_count: int
+    uncosted_orders: int = 0
+    uncosted_revenue: float = 0
+    sales_tax_total: float = 0      # collected from buyers (usually remitted by the marketplace)
+    supplier_tax_total: float = 0   # tax suppliers actually billed
     revenue_trend: List[RevenueTrendPoint]
     margin_by_supplier: List[SupplierMargin]
     top_skus: List[TopSku]

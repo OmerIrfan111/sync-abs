@@ -6,6 +6,7 @@ from app.models.error_log import ErrorLog
 
 ORDER_ATTENTION = "ORDER_ATTENTION"
 BACKUP_PROBLEM = "BACKUP_PROBLEM"
+MARKETPLACE_PROBLEM = "MARKETPLACE_PROBLEM"
 
 
 INFORMATIONAL_TYPES = {"MISSING_DATA"}  # per-product data gaps: thousands, nobody can act on them
@@ -17,11 +18,24 @@ def actionable_alerts(db: Session):
     dashboard). The Logs page still lists everything."""
     from datetime import datetime, timedelta, timezone
     from sqlalchemy import or_
+    from sqlalchemy import and_, exists
+    from sqlalchemy.orm import aliased
     cutoff = datetime.now(timezone.utc) - timedelta(hours=TRANSIENT_HOURS)
+    newer = aliased(ErrorLog)
+    # A supplier that keeps failing the same way is ONE alert (the latest), not one per retry.
+    repeated = exists().where(and_(
+        ErrorLog.error_type == "SUPPLIER_CONNECTION_ERROR",
+        newer.error_type == ErrorLog.error_type,
+        newer.supplier_id == ErrorLog.supplier_id,
+        newer.message == ErrorLog.message,
+        newer.status != "RESOLVED",
+        newer.id > ErrorLog.id,
+    ))
     return db.query(ErrorLog).filter(
         ErrorLog.status != "RESOLVED",
         ~ErrorLog.error_type.in_(INFORMATIONAL_TYPES),
         or_(ErrorLog.error_type != "SUPPLIER_CONNECTION_ERROR", ErrorLog.created_at >= cutoff),
+        ~repeated,
     )
 
 

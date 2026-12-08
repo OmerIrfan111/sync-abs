@@ -30,6 +30,12 @@ class Order(Base, TimestampMixin):
     # automatically; PROCESSING, COMPLETED, HELD, MANUAL_NEEDED, FAILED.
     auto_order_status = Column(String(30), nullable=True, index=True)
     auto_order_note = Column(Text, nullable=True)
+    # Everything the marketplace told us about the buyer, delivery and money.
+    details = Column(JSON, nullable=True)
+    # What the marketplace says now: OPEN, UNPAID, CANCEL_REQUESTED, CANCELLED, REFUNDED, SHIPPED
+    marketplace_state = Column(String(30), nullable=True)
+    ship_by = Column(DateTime, nullable=True)
+    tax_total = Column(Numeric(10, 2), nullable=True)
 
     # Relationships
     marketplace = relationship("Marketplace")

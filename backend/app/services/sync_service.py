@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from sqlalchemy.orm import Session
 from app.models.supplier import Supplier
+from app.models.supplier_product import SupplierProduct
 from app.models.error_log import ErrorLog
 from app.adapters.suppliers.mock_supplier import MockSupplierAdapter
 from app.services.catalog_service import CatalogService
@@ -169,6 +170,19 @@ class SyncService:
                 ))
 
             changed_product_ids = set()
+            # The supplier answered about these items but gave no usable price,
+            # so whatever stock we still hold for them can no longer be sold.
+            unpriced = [s["sku"] for s in getattr(adapter, "_skipped_items", []) if s.get("answered")]
+            if unpriced:
+                for offer in self.db.query(SupplierProduct).filter(
+                    SupplierProduct.supplier_id == supplier.id,
+                    SupplierProduct.supplier_sku.in_(unpriced),
+                    SupplierProduct.qty_available > 0,
+                ).all():
+                    offer.qty_available = 0
+                    offer.stock_status = "OUT_OF_STOCK"
+                    changed_product_ids.add(offer.product_id)
+
             for item in items:
                 # One malformed item (unexpected nulls, DB constraint violation,
                 # etc.) must not abort the rest of a 250-item batch. A SAVEPOINT
@@ -211,7 +225,34 @@ class SyncService:
                         status="PENDING"
                     ))
 
+            # D&H: catch up on which items carry freight (a few per run).
+            try:
+                from app.services import freight_service
+                freight_service.check_pending_flags(self.db, supplier, adapter)
+            except Exception as freight_err:
+                import logging
+                logging.getLogger(__name__).warning(f"Freight check skipped for {supplier.name}: {freight_err}")
+                self.db.rollback()
+                supplier = self.db.query(Supplier).filter(Supplier.id == supplier_id).first()
+
+            try:
+                from app.services import match_review_service
+                match_review_service.scan_price_gaps(self.db)
+            except Exception as scan_err:
+                import logging
+                logging.getLogger(__name__).warning(f"Price-gap check skipped: {scan_err}")
+                self.db.rollback()
+                supplier = self.db.query(Supplier).filter(Supplier.id == supplier_id).first()
+
             supplier.last_synced_at = datetime.now(timezone.utc)
+            # The supplier answered, so its earlier connection alerts are over.
+            for stale in self.db.query(ErrorLog).filter(
+                ErrorLog.error_type == "SUPPLIER_CONNECTION_ERROR",
+                ErrorLog.supplier_id == supplier.id,
+                ErrorLog.status != "RESOLVED",
+            ).all():
+                stale.status = "RESOLVED"
+                stale.resolved_at = datetime.now(timezone.utc)
             self.db.commit()
 
             return {
@@ -225,13 +266,26 @@ class SyncService:
             }
 
         except Exception as exc:
-            error_log = ErrorLog(
-                error_type="SUPPLIER_CONNECTION_ERROR",
-                supplier_id=supplier.id,
-                message=str(exc),
-                retry_count=0,
-                status="FAILED"
-            )
-            self.db.add(error_log)
+            # A supplier that is down fails every retry the same way; record that
+            # as ONE alert that counts up, not a new alert per attempt.
+            if not self.db.is_active:  # a failed flush leaves the session unusable until rolled back
+                self.db.rollback()
+            existing = self.db.query(ErrorLog).filter(
+                ErrorLog.error_type == "SUPPLIER_CONNECTION_ERROR",
+                ErrorLog.supplier_id == supplier.id,
+                ErrorLog.message == str(exc),
+                ErrorLog.status != "RESOLVED",
+            ).order_by(ErrorLog.id.desc()).first()
+            if existing:
+                existing.retry_count = (existing.retry_count or 0) + 1
+                existing.created_at = datetime.now(timezone.utc)
+            else:
+                self.db.add(ErrorLog(
+                    error_type="SUPPLIER_CONNECTION_ERROR",
+                    supplier_id=supplier.id,
+                    message=str(exc),
+                    retry_count=0,
+                    status="FAILED"
+                ))
             self.db.commit()
             raise exc

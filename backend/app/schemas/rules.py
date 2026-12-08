@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, ConfigDict
 class PricingRuleBase(BaseModel):
     product_id: Optional[int] = None
     marketplace_id: Optional[int] = None
-    rule_type: str = Field(..., description="FIXED_PROFIT, PERCENTAGE_MARKUP, FEE_MARGIN")
+    rule_type: str = Field(..., pattern=r"^(?i)(FIXED_PROFIT|PERCENTAGE_MARKUP|FEE_MARGIN)$", description="FIXED_PROFIT, PERCENTAGE_MARKUP, FEE_MARGIN")
     fixed_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
     percentage: Decimal = Field(default=Decimal("0.00"), ge=0)
     marketplace_fee: Decimal = Field(default=Decimal("0.00"), ge=0, le=100)
@@ -18,11 +18,11 @@ class PricingRuleCreate(PricingRuleBase):
     pass
 
 class PricingRuleUpdate(BaseModel):
-    rule_type: Optional[str] = None
-    fixed_amount: Optional[Decimal] = None
-    percentage: Optional[Decimal] = None
-    marketplace_fee: Optional[Decimal] = None
-    desired_margin: Optional[Decimal] = None
+    rule_type: Optional[str] = Field(None, pattern=r"^(?i)(FIXED_PROFIT|PERCENTAGE_MARKUP|FEE_MARGIN)$")
+    fixed_amount: Optional[Decimal] = Field(None, ge=0)
+    percentage: Optional[Decimal] = Field(None, ge=0)
+    marketplace_fee: Optional[Decimal] = Field(None, ge=0, le=100)
+    desired_margin: Optional[Decimal] = Field(None, ge=0)
     notes: Optional[str] = None
 
 class PricingRuleResponse(PricingRuleBase):
@@ -39,14 +39,14 @@ class PricingRuleResponse(PricingRuleBase):
 class InventoryRuleBase(BaseModel):
     product_id: Optional[int] = None
     safety_buffer: int = Field(default=0, ge=0)
-    out_of_stock_action: str = Field(default="SET_QUANTITY_ZERO", description="SET_QUANTITY_ZERO, DISABLE_LISTING, MARK_UNAVAILABLE")
+    out_of_stock_action: str = Field(default="SET_QUANTITY_ZERO", pattern=r"^(?i)(SET_QUANTITY_ZERO|DISABLE_LISTING|MARK_UNAVAILABLE)$")
 
 class InventoryRuleCreate(InventoryRuleBase):
     pass
 
 class InventoryRuleUpdate(BaseModel):
-    safety_buffer: Optional[int] = None
-    out_of_stock_action: Optional[str] = None
+    safety_buffer: Optional[int] = Field(None, ge=0)
+    out_of_stock_action: Optional[str] = Field(None, pattern=r"^(?i)(SET_QUANTITY_ZERO|DISABLE_LISTING|MARK_UNAVAILABLE)$")
 
 class InventoryRuleResponse(InventoryRuleBase):
     id: int

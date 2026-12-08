@@ -549,6 +549,34 @@ class LiveWalmartAdapter(MarketplaceAdapter):
             },
         }
 
+    # ── Handling time (Walmart calls it fulfillment lag time) ──
+
+    def set_handling_days(self, sku: str, days: int) -> None:
+        self.set_handling_days_bulk([sku], days)
+
+    def set_handling_days_bulk(self, skus: List[str], days: int) -> List[str]:
+        """
+        Submits Walmart's lag time feed (POST /v3/feeds?feedType=lagtime).
+        Walmart processes it later; values of 2+ days need Walmart's approval
+        for the category. Returns the feed ids.
+        """
+        feed_ids = []
+        for i in range(0, len(skus), 1000):
+            payload = {"lagTime": [{"sku": s, "fulfillmentLagTime": int(days)} for s in skus[i:i + 1000]]}
+            res = self._request("/v3/feeds", method="POST", params={"feedType": "lagtime"}, json_data=payload)
+            feed_ids.append(res.get("feedId"))
+        return feed_ids
+
+    def list_all_skus(self) -> List[str]:
+        skus: List[str] = []
+        for offset in range(0, 10000, 200):
+            res = self._request("/v3/items", method="GET", params={"limit": 200, "offset": offset})
+            page = [i.get("sku") for i in res.get("ItemResponse", []) if i.get("sku")]
+            skus.extend(page)
+            if len(page) < 200:
+                break
+        return skus
+
     def withdraw_listing(self, external_listing_id: str) -> bool:
         """
         Zeroes out inventory on Walmart Marketplace to delist/pause the offer.
@@ -587,7 +615,7 @@ class LiveWalmartAdapter(MarketplaceAdapter):
 
     def fetch_orders(self, since_datetime=None) -> List[Dict[str, Any]]:
         """
-        Fetch new/updated orders from Walmart Marketplace.
+        Fetch new/updated orders from Walmart Marketplace, following every page.
         """
         params: Dict[str, Any] = {"limit": 100}
         if since_datetime:
@@ -596,85 +624,146 @@ class LiveWalmartAdapter(MarketplaceAdapter):
             elif hasattr(since_datetime, "isoformat"):
                 params["createdStartDate"] = since_datetime.isoformat()
 
+        raw_orders: List[Dict[str, Any]] = []
+        path = "/v3/orders"
         try:
-            res = self._request("/v3/orders", method="GET", params=params)
-            raw_orders = res.get("list", {}).get("elements", {}).get("order", [])
+            for _ in range(10):
+                res = self._request(path, method="GET", params=params)
+                listing = res.get("list", {})
+                raw_orders.extend(listing.get("elements", {}).get("order", []))
+                cursor = (listing.get("meta") or {}).get("nextCursor")
+                if not cursor:
+                    break
+                path, params = f"/v3/orders{cursor}", None
         except Exception as exc:
             logger.error(f"Walmart fetch_orders failed: {exc}")
             raise
 
-        normalized_orders: List[Dict[str, Any]] = []
-        for o in raw_orders:
-            po_id = str(o.get("purchaseOrderId") or o.get("customerOrderId") or "")
-            if not po_id:
+        orders = [n for n in (self._normalize_order(o) for o in raw_orders) if n]
+        logger.info(f"Fetched {len(orders)} orders from Walmart Marketplace.")
+        return orders
+
+    def fetch_orders_by_ids(self, order_ids: List[str]) -> List[Dict[str, Any]]:
+        """Current state of specific orders. One that can't be read is skipped."""
+        orders: List[Dict[str, Any]] = []
+        for order_id in order_ids:
+            try:
+                res = self._request(f"/v3/orders/{order_id}", method="GET")
+            except Exception as exc:
+                logger.warning(f"Walmart order {order_id} could not be refreshed: {exc}")
                 continue
+            normalized = self._normalize_order(res.get("order") or {})
+            if normalized:
+                orders.append(normalized)
+        return orders
 
-            order_date_raw = o.get("orderDate")
-            if isinstance(order_date_raw, (int, float)):
-                ordered_at = datetime.fromtimestamp(order_date_raw / 1000.0, tz=timezone.utc)
-            elif isinstance(order_date_raw, str):
-                try:
-                    ordered_at = datetime.fromisoformat(order_date_raw.replace("Z", "+00:00"))
-                except Exception:
-                    ordered_at = datetime.now(timezone.utc)
-            else:
-                ordered_at = datetime.now(timezone.utc)
+    @staticmethod
+    def _from_millis(value) -> Optional[datetime]:
+        if isinstance(value, (int, float)):
+            return datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return None
 
-            ship_info = o.get("shippingInfo") or {}
-            postal = ship_info.get("postalAddress") or {}
-            buyer_name = postal.get("name") or "Walmart Customer"
+    def _normalize_order(self, o: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        po_id = str(o.get("purchaseOrderId") or o.get("customerOrderId") or "")
+        if not po_id:
+            return None
 
-            shipping_address = {
-                "name": buyer_name,
-                "street": postal.get("address1") or "",
-                "city": postal.get("city") or "",
-                "state": postal.get("state") or "",
-                "postalCode": postal.get("postalCode") or "",
-                "country": postal.get("country") or "US",
-                "phone": ship_info.get("phone") or "",
-            }
+        ordered_at = self._from_millis(o.get("orderDate")) or datetime.now(timezone.utc)
+        ship_info = o.get("shippingInfo") or {}
+        postal = ship_info.get("postalAddress") or {}
+        buyer_name = postal.get("name") or "Walmart Customer"
+        email = o.get("customerEmailId") or ""
 
-            lines_raw = o.get("orderLines", {}).get("orderLine", [])
-            items: List[Dict[str, Any]] = []
-            order_total = Decimal("0.00")
+        shipping_address = {
+            "name": buyer_name,
+            "street": postal.get("address1") or "",
+            "street2": postal.get("address2") or "",
+            "city": postal.get("city") or "",
+            "state": postal.get("state") or "",
+            "zip": postal.get("postalCode") or "",
+            "postalCode": postal.get("postalCode") or "",
+            "country": postal.get("country") or "US",
+            "phone": ship_info.get("phone") or "",
+            "email": email,
+        }
 
-            for line in lines_raw:
-                item_obj = line.get("item") or {}
-                line_sku = item_obj.get("sku") or ""
-                line_title = item_obj.get("productName") or line_sku
-                qty = int(line.get("orderLineQuantity", {}).get("amount") or 1)
-
-                charges = line.get("charges", {}).get("charge", [])
-                unit_price = Decimal("0.00")
-                for c in charges:
-                    if c.get("chargeType") == "PRODUCT":
-                        amt = c.get("chargeAmount", {}).get("amount")
-                        if amt:
-                            unit_price = Decimal(str(amt))
-                            order_total += unit_price
-
-                items.append({
-                    "sku": line_sku,
-                    "title": line_title,
-                    "quantity": qty,
-                    "unit_price": unit_price,
-                    "item_id": str(line.get("lineNumber") or ""),
-                })
-
-            normalized_orders.append({
-                "order_id": po_id,
-                "buyer_username": o.get("customerEmailId") or buyer_name,
-                "buyer_name": buyer_name,
-                "shipping_address": shipping_address,
-                "order_total": order_total,
-                "marketplace_fees": Decimal("0.00"),
-                "currency": "USD",
-                "ordered_at": ordered_at,
-                "items": items,
+        items: List[Dict[str, Any]] = []
+        subtotal = shipping_charged = tax = Decimal("0.00")
+        statuses = []
+        for line in o.get("orderLines", {}).get("orderLine", []):
+            item_obj = line.get("item") or {}
+            line_sku = item_obj.get("sku") or ""
+            qty = int(line.get("orderLineQuantity", {}).get("amount") or 1)
+            unit_price = Decimal("0.00")
+            for c in line.get("charges", {}).get("charge", []):
+                amount = (c.get("chargeAmount") or {}).get("amount")
+                tax += Decimal(str(((c.get("tax") or {}).get("taxAmount") or {}).get("amount") or 0))
+                if not amount:
+                    continue
+                if c.get("chargeType") == "PRODUCT":
+                    unit_price = Decimal(str(amount))
+                    subtotal += unit_price
+                elif c.get("chargeType") == "SHIPPING":
+                    shipping_charged += Decimal(str(amount))
+            statuses.extend(
+                s.get("status") for s in (line.get("orderLineStatuses") or {}).get("orderLineStatus", [])
+            )
+            items.append({
+                "sku": line_sku,
+                "title": item_obj.get("productName") or line_sku,
+                "quantity": qty,
+                "unit_price": unit_price,
+                "item_id": str(line.get("lineNumber") or ""),
             })
 
-        logger.info(f"Fetched {len(normalized_orders)} orders from Walmart Marketplace.")
-        return normalized_orders
+        if statuses and all(s == "Cancelled" for s in statuses):
+            state = "CANCELLED"
+        elif statuses and all(s in ("Shipped", "Delivered", "Cancelled") for s in statuses):
+            state = "SHIPPED"
+        else:
+            state = "OPEN"
+
+        ship_by = self._from_millis(ship_info.get("estimatedShipDate"))
+        deliver_by = self._from_millis(ship_info.get("estimatedDeliveryDate"))
+        total = subtotal + shipping_charged
+        details = {
+            "buyer": {"username": email, "name": buyer_name, "email": email, "phone": ship_info.get("phone") or ""},
+            "delivery": {
+                "service": ship_info.get("methodCode"),
+                "ship_by": ship_by.isoformat() if ship_by else None,
+                "deliver_to": deliver_by.isoformat() if deliver_by else None,
+            },
+            "payment": {"status": "PAID"},  # Walmart only releases orders it has already charged
+            "money": {
+                "subtotal": str(subtotal),
+                "shipping_charged": str(shipping_charged),
+                "tax": str(tax),
+                "tax_collected_by": "Walmart (collected and paid to the state by Walmart)" if tax else None,
+                "total": str(total),
+            },
+            "refs": {"order_id": po_id, "customer_order_id": o.get("customerOrderId")},
+        }
+
+        return {
+            "order_id": po_id,
+            "buyer_username": email or buyer_name,
+            "buyer_name": buyer_name,
+            "shipping_address": shipping_address,
+            "order_total": total,
+            "marketplace_fees": Decimal("0.00"),  # not reported per order; estimated from the fee schedule
+            "currency": "USD",
+            "ordered_at": ordered_at,
+            "items": items,
+            "details": details,
+            "marketplace_state": state,
+            "ship_by": ship_by,
+            "tax_total": tax,
+        }
 
     def update_tracking(
         self,

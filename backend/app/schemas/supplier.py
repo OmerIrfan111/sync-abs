@@ -10,6 +10,7 @@ class SupplierBase(BaseModel):
     default_shipping_charge: Optional[Decimal] = None
 
 class SupplierCreate(SupplierBase):
+    default_shipping_charge: Optional[Decimal] = Field(None, ge=0)
     credentials: Optional[Dict[str, Any]] = None
 
 class SupplierUpdate(BaseModel):
@@ -17,7 +18,7 @@ class SupplierUpdate(BaseModel):
     adapter_class: Optional[str] = None
     is_active: Optional[bool] = None
     credentials: Optional[Dict[str, Any]] = None
-    default_shipping_charge: Optional[Decimal] = None
+    default_shipping_charge: Optional[Decimal] = Field(None, ge=0)
 
 class SupplierResponse(SupplierBase):
     id: int

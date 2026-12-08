@@ -13,6 +13,7 @@ class Listing(Base, TimestampMixin):
     status = Column(String(50), default="PENDING", nullable=False) # PENDING, ACTIVE, PAUSED, WITHDRAWN, ERROR
     selling_price = Column(Numeric(10, 2), nullable=False)
     listed_qty = Column(Integer, default=0, nullable=False)
+    handling_days = Column(Integer, nullable=True)  # overrides the marketplace default
     last_updated_at = Column(DateTime, nullable=True)
 
     product = relationship("Product", back_populates="listings")

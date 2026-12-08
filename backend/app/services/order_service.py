@@ -1,4 +1,5 @@
 import logging
+from sqlalchemy.exc import IntegrityError
 import uuid
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
@@ -19,6 +20,8 @@ from app.models.supplier import Supplier
 from app.models.supplier_product import SupplierProduct
 from app.core.security import decrypt_credential
 from app.core.config import settings
+from app.services import freight_service, order_checks, product_identity
+from app.services.alerts_service import MARKETPLACE_PROBLEM, ORDER_ATTENTION, raise_alert, resolve_alerts
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,10 @@ class SupplierCancelBlockedError(RuntimeError):
     a plain success.
     """
     pass
+
+
+LIVE_PO_STATUSES = ("SUBMITTED", "CONFIRMED", "SHIPPED", "DELIVERED")
+OPEN_ORDER_STATUSES = ("PENDING_ROUTING", "ROUTED", "PO_SUBMITTED")
 
 
 class OrderService:
@@ -71,11 +78,19 @@ class OrderService:
 
         adapter = self._get_adapter(marketplace)
 
+        alert_type = f"{MARKETPLACE_PROBLEM}_{marketplace.id}"
         try:
             raw_orders = adapter.fetch_orders()
+        except NotImplementedError:
+            logger.info(f"Order import is not supported for {marketplace.name}")
+            return []
         except Exception as exc:
             logger.error(f"Failed to fetch orders from {marketplace.name}: {exc}")
-            return []
+            message = (f"New orders could not be downloaded from {marketplace.name}. "
+                       f"{order_checks.explain_error(exc, marketplace.name)}")
+            raise_alert(self.db, alert_type, message)
+            raise ConnectionError(message) from exc
+        resolve_alerts(self.db, alert_type)
 
         created_orders: List[Order] = []
 
@@ -89,68 +104,191 @@ class OrderService:
                 Order.marketplace_order_id == mkt_order_id
             ).first()
             if existing:
+                if existing.marketplace_id == marketplace.id:
+                    self.apply_marketplace_update(existing, raw)
                 continue
 
-            order = Order(
-                marketplace_id=marketplace.id,
-                marketplace_order_id=mkt_order_id,
-                buyer_username=raw.get("buyer_username", ""),
-                buyer_name=raw.get("buyer_name", ""),
-                shipping_address=raw.get("shipping_address", {}),
-                order_total=Decimal(str(raw.get("order_total", 0))),
-                marketplace_fees=Decimal(str(raw.get("marketplace_fees", 0))),
-                currency=raw.get("currency", "USD"),
-                status="PENDING_ROUTING",
-                ordered_at=raw.get("ordered_at"),
-            )
-            self.db.add(order)
-            self.db.flush()
-
-            # Create line items
-            for item_data in raw.get("items", []):
-                sku = item_data.get("sku", "")
-                title = item_data.get("title", "")
-                qty = int(item_data.get("quantity", 1))
-                unit_price = Decimal(str(item_data.get("unit_price", 0)))
-
-                # Try to match to internal product/listing
-                product = None
-                listing = None
-                if sku:
-                    product = self.db.query(Product).filter(Product.sku == sku).first()
-                    if product:
-                        listing = self.db.query(Listing).filter(
-                            Listing.product_id == product.id,
-                            Listing.marketplace_id == marketplace.id,
-                            Listing.status == "ACTIVE"
-                        ).first()
-
-                order_item = OrderItem(
-                    order_id=order.id,
-                    product_id=product.id if product else None,
-                    listing_id=listing.id if listing else None,
-                    marketplace_item_id=item_data.get("item_id", ""),
-                    sku=sku,
-                    title=title or (product.title if product else "Unknown Item"),
-                    quantity=qty,
-                    unit_price=unit_price,
-                    status="PENDING",
-                )
-                self.db.add(order_item)
-
-            # Record event
-            self._add_event(order.id, "ORDER_RECEIVED", {
-                "marketplace": marketplace.name,
-                "marketplace_order_id": mkt_order_id,
-                "total": str(order.order_total),
-                "items_count": len(raw.get("items", [])),
-            })
-
+            # Each order is created inside its own savepoint, so one that fails
+            # (e.g. a second ingestion run already inserted the same marketplace
+            # order) is skipped on its own instead of poisoning the whole session
+            # and losing every other order in this batch.
+            try:
+                with self.db.begin_nested():
+                    order = self._create_order_from_raw(marketplace, raw, mkt_order_id)
+            except IntegrityError:
+                logger.warning(f"{marketplace.name} order {mkt_order_id} was already ingested by another run; skipping")
+                continue
+            except Exception as exc:
+                logger.exception(f"Could not ingest {marketplace.name} order {mkt_order_id}: {exc}")
+                continue
             created_orders.append(order)
 
         self.db.commit()
+        self._refresh_open_orders(marketplace, adapter, {str(r.get("order_id")) for r in raw_orders})
         logger.info(f"Ingested {len(created_orders)} new orders from {marketplace.name}")
         return created_orders
+
+    def _refresh_open_orders(self, marketplace: Marketplace, adapter, already_seen: set, limit: int = 40) -> None:
+        """
+        An order drops out of the marketplace's "unshipped" list once it is
+        shipped or cancelled, so open orders are re-read by id. Oldest check
+        first, a few per run. Also fills in details for orders imported before
+        they were captured.
+        """
+        query = self.db.query(Order).filter(
+            Order.marketplace_id == marketplace.id,
+            (Order.status.in_(OPEN_ORDER_STATUSES)) | (Order.details.is_(None)),
+        )
+        if already_seen:
+            query = query.filter(Order.marketplace_order_id.notin_(already_seen))
+        candidates = query.order_by(Order.updated_at.asc()).limit(limit).all()
+        if not candidates:
+            return
+        try:
+            ids = [o.marketplace_order_id for o in candidates]
+            fresh = {str(r.get("order_id")): r for r in adapter.fetch_orders_by_ids(ids)}
+        except NotImplementedError:
+            return
+        except Exception as exc:
+            logger.warning(f"Could not refresh open {marketplace.name} orders: {exc}")
+            return
+        now = datetime.now(timezone.utc)
+        for order in candidates:
+            raw = fresh.get(order.marketplace_order_id)
+            if raw:
+                self.apply_marketplace_update(order, raw)
+            order.updated_at = now  # move to the back of the queue
+        self.db.commit()
+
+    def apply_marketplace_update(self, order: Order, raw: dict) -> None:
+        """Brings a stored order in line with what the marketplace says now."""
+        placed = any(po.status in LIVE_PO_STATUSES for po in order.purchase_orders)
+
+        details = raw.get("details")
+        if details:
+            previous = order.details or {}
+            if previous.get("address_edited"):
+                details = {**details, "address_edited": previous["address_edited"]}
+            order.details = details
+        if raw.get("ship_by"):
+            order.ship_by = raw["ship_by"]
+        if raw.get("tax_total") is not None:
+            order.tax_total = Decimal(str(raw["tax_total"]))
+
+        address = raw.get("shipping_address")
+        if address and not placed and not (order.details or {}).get("address_edited"):
+            order.shipping_address = address
+
+        self._set_fees(order, raw)
+
+        state = raw.get("marketplace_state")
+        if not state or state == order.marketplace_state:
+            return
+        order.marketplace_state = state
+
+        if state in ("CANCELLED", "REFUNDED", "CANCEL_REQUESTED"):
+            if placed and order.status not in ("DELIVERED", "COMPLETED"):
+                raise_alert(
+                    self.db, ORDER_ATTENTION,
+                    f"Order #{order.id}: the buyer's order is now {state.replace('_', ' ').lower()}, but it was "
+                    "already ordered from the supplier. Contact the supplier to stop or return it.",
+                    order_id=order.id,
+                )
+            elif state != "CANCEL_REQUESTED" and order.status in OPEN_ORDER_STATUSES:
+                order.status = "CANCELLED"
+                for po in order.purchase_orders:
+                    po.status = "CANCELLED"
+                self._add_event(order.id, "CANCELLED_ON_MARKETPLACE", {"marketplace_state": state})
+        elif state == "SHIPPED" and not placed and order.status in OPEN_ORDER_STATUSES:
+            order.status = "SHIPPED"
+            order.shipped_at = order.shipped_at or datetime.now(timezone.utc)
+            for po in order.purchase_orders:
+                po.status = "CANCELLED"
+            self._add_event(order.id, "SHIPPED_OUTSIDE_APP", {
+                "note": "The marketplace shows this order as already shipped, so nothing will be ordered.",
+            })
+
+    def _set_fees(self, order: Order, raw: dict) -> None:
+        """Real marketplace fee when reported; otherwise an estimate that is labelled as one."""
+        reported = Decimal(str(raw.get("marketplace_fees") or 0))
+        if reported > 0:
+            order.marketplace_fees = reported
+            return
+        from app.models.marketplace_fee_schedule import MarketplaceFeeSchedule
+        schedule = self.db.query(MarketplaceFeeSchedule).filter(
+            MarketplaceFeeSchedule.marketplace_id == order.marketplace_id
+        ).first()
+        if not schedule or not schedule.fee_percentage:
+            return
+        order.marketplace_fees = (
+            (order.order_total or Decimal("0")) * schedule.fee_percentage / Decimal("100")
+        ).quantize(Decimal("0.01"))
+        details = dict(order.details or {})
+        money = dict(details.get("money") or {})
+        money["marketplace_fee"] = str(order.marketplace_fees)
+        money["fee_is_estimate"] = True
+        details["money"] = money
+        order.details = details
+
+    def _create_order_from_raw(self, marketplace: Marketplace, raw: dict, mkt_order_id: str) -> Order:
+        """Builds one Order with its items and received-event from a marketplace's raw order."""
+        order = Order(
+            marketplace_id=marketplace.id,
+            marketplace_order_id=mkt_order_id,
+            buyer_username=raw.get("buyer_username", ""),
+            buyer_name=raw.get("buyer_name", ""),
+            shipping_address=raw.get("shipping_address", {}),
+            order_total=Decimal(str(raw.get("order_total", 0))),
+            marketplace_fees=Decimal(str(raw.get("marketplace_fees", 0))),
+            currency=raw.get("currency", "USD"),
+            status="PENDING_ROUTING",
+            ordered_at=raw.get("ordered_at"),
+        )
+        self.db.add(order)
+        self.db.flush()
+
+        # Create line items
+        for item_data in raw.get("items", []):
+            sku = item_data.get("sku", "")
+            title = item_data.get("title", "")
+            qty = int(item_data.get("quantity", 1))
+            unit_price = Decimal(str(item_data.get("unit_price", 0)))
+
+            # Try to match to internal product/listing
+            product = None
+            listing = None
+            if sku:
+                product = self.db.query(Product).filter(Product.sku == sku).first()
+                if product:
+                    listing = self.db.query(Listing).filter(
+                        Listing.product_id == product.id,
+                        Listing.marketplace_id == marketplace.id,
+                        Listing.status == "ACTIVE"
+                    ).first()
+
+            order_item = OrderItem(
+                order_id=order.id,
+                product_id=product.id if product else None,
+                listing_id=listing.id if listing else None,
+                marketplace_item_id=item_data.get("item_id", ""),
+                sku=sku,
+                title=title or (product.title if product else "Unknown Item"),
+                quantity=qty,
+                unit_price=unit_price,
+                status="PENDING",
+            )
+            self.db.add(order_item)
+
+        # Record event
+        self._add_event(order.id, "ORDER_RECEIVED", {
+            "marketplace": marketplace.name,
+            "marketplace_order_id": mkt_order_id,
+            "total": str(order.order_total),
+            "items_count": len(raw.get("items", [])),
+        })
+        self.db.flush()
+        self.apply_marketplace_update(order, raw)
+        return order
 
     # ──────────────────────────────────────────────
     # 2. ORDER ROUTING
@@ -171,7 +309,8 @@ class OrderService:
         unroutable_items = 0
 
         for item in order.items:
-            if item.status != "PENDING":
+            # Items that could not be routed before are tried again.
+            if item.status not in ("PENDING", "UNROUTABLE"):
                 continue
 
             if not item.product_id:
@@ -197,6 +336,13 @@ class OrderService:
             ]
 
             # Separate items with stock covering requested quantity vs best available
+            mismatched = [sp for sp in active_sps if not product_identity.is_usable(sp)]
+            active_sps = [sp for sp in active_sps if product_identity.is_usable(sp)]
+            for sp in active_sps:
+                if freight_service.is_dandh(sp.supplier):
+                    freight_service.refresh_flag(self.db, sp)
+                    freight_service.apply_to_supplier_product(self.db, sp)
+
             candidates_with_stock = [sp for sp in active_sps if sp.qty_available >= item.quantity]
             if not candidates_with_stock:
                 candidates_with_stock = [sp for sp in active_sps if sp.qty_available > 0]
@@ -205,7 +351,11 @@ class OrderService:
                 shipping = sp.base_shipping_charge if sp.base_shipping_charge is not None else Decimal("0.00")
                 return sp.cost + Decimal(str(shipping))
 
-            candidates_to_try = sorted(candidates_with_stock, key=delivered_cost)
+            def unknown_freight(sp: SupplierProduct) -> bool:
+                return sp.free_freight_eligible is False and sp.base_shipping_charge is None
+
+            # An offer with unknown freight is only used when nothing else exists.
+            candidates_to_try = sorted(candidates_with_stock, key=lambda sp: (unknown_freight(sp), delivered_cost(sp)))
 
             chosen_sp = None
             for cand in candidates_to_try:
@@ -232,9 +382,13 @@ class OrderService:
                 item.supplier_cost = chosen_sp.cost
                 item.status = "ROUTED"
                 tot_cost = delivered_cost(chosen_sp)
+                shipping_text = (
+                    "freight amount unknown" if unknown_freight(chosen_sp)
+                    else f"shipping: ${chosen_sp.base_shipping_charge or 0.00}"
+                )
                 item.routing_note = (
                     f"{banner}Routed to {chosen_sp.supplier.name} (Delivered Cost: ${tot_cost} "
-                    f"[base: ${chosen_sp.cost}, shipping: ${chosen_sp.base_shipping_charge or 0.00}], "
+                    f"[base: ${chosen_sp.cost}, {shipping_text}], "
                     f"Stock: {chosen_sp.qty_available})"
                 )
                 routed_items += 1
@@ -242,21 +396,31 @@ class OrderService:
                 # Real freight cost from Ingram Micro if applicable
                 supplier = chosen_sp.supplier
                 if supplier and "ingram" in supplier.name.lower():
+                    estimate = None
                     try:
                         from app.services.sync_service import SyncService
                         adapter = SyncService(self.db).get_adapter_for_supplier(supplier)
-                        item.shipping_cost = adapter.get_freight_estimate(
+                        estimate = adapter.get_freight_estimate(
                             ship_to_address=order.shipping_address or {},
                             line_items=[{"ingramPartNumber": chosen_sp.supplier_sku, "quantity": item.quantity}],
                         )
                     except Exception as e:
                         logger.warning(f"Freight estimate failed for order item {item.id}: {e}")
-                        item.shipping_cost = chosen_sp.base_shipping_charge
+                    item.shipping_cost = estimate if estimate is not None else chosen_sp.base_shipping_charge
+                elif chosen_sp.free_freight_eligible is False and chosen_sp.base_shipping_charge is not None:
+                    # Freight is charged per unit on these (heavy) items.
+                    item.shipping_cost = chosen_sp.base_shipping_charge * item.quantity
                 else:
                     item.shipping_cost = chosen_sp.base_shipping_charge
             else:
                 item.status = "UNROUTABLE"
-                if not active_sps:
+                if not active_sps and mismatched and all(product_identity.is_stale(sp) for sp in mismatched):
+                    item.routing_note = (f"{banner}No supplier has confirmed a price or stock for this item in over "
+                                         f"{product_identity.STALE_AFTER_DAYS} days. Check with the supplier.")
+                elif not active_sps and mismatched:
+                    item.routing_note = (f"{banner}The supplier listing for this item is flagged as possibly a "
+                                         "different product. Review it under Suppliers > Product mismatches.")
+                elif not active_sps:
                     item.routing_note = f"{banner}No connected supplier on file for this item."
                 elif not candidates_with_stock:
                     item.routing_note = f"{banner}All connected suppliers are currently out of stock for this item."
@@ -288,9 +452,16 @@ class OrderService:
         """
         Groups routed items by supplier and creates PurchaseOrder records.
         """
+        # Row lock: two clicks at once must not create two purchase orders.
+        self.db.query(Order.id).filter(Order.id == order_id).with_for_update().first()
         order = self._get_order(order_id)
+        self.db.refresh(order)
         if order.status not in ("ROUTED",):
             raise ValueError(f"Order {order_id} must be routed before creating POs (status: {order.status})")
+
+        stopped = [i for i in order_checks.check_order(self.db, order) if i["code"].startswith("marketplace_")]
+        if stopped:
+            raise ValueError(order_checks.sentence(stopped))
 
         # Group items by supplier_id
         supplier_items: Dict[int, List[OrderItem]] = {}
@@ -334,7 +505,9 @@ class OrderService:
 
             purchase_orders.append(po)
 
-        order.status = "PO_SUBMITTED"
+        # Stays ROUTED while some items still have no purchase order, so they are not forgotten.
+        if all(item.status == "ORDERED" for item in order.items):
+            order.status = "PO_SUBMITTED"
         self.db.commit()
         logger.info(f"Created {len(purchase_orders)} PO(s) for Order #{order_id}")
         return purchase_orders
@@ -390,15 +563,23 @@ class OrderService:
         AutoFulfillmentService after its margin, spending-cap and live-stock
         checks pass. Nothing else calls this.
         """
-        po = self.db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id).first()
+        # Row lock held until commit: a double click must not order twice from the supplier.
+        po = (self.db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id)
+              .with_for_update().populate_existing().first())
         if not po:
             raise ValueError(f"Purchase order {po_id} not found")
         if po.status != "DRAFT":
             raise ValueError(f"Purchase order {po_id} must be DRAFT to submit (status: {po.status})")
+        if po.order.status == "CANCELLED":
+            raise ValueError("Nothing was sent to the supplier: this order is cancelled.")
 
         supplier = self.db.query(Supplier).filter(Supplier.id == po.supplier_id).first()
         if not supplier:
             raise ValueError(f"Supplier {po.supplier_id} not found")
+
+        problems = order_checks.blockers(order_checks.check_order(self.db, self._get_order(po.order_id)))
+        if problems:
+            raise ValueError("Nothing was sent to the supplier. " + order_checks.sentence(problems))
 
         banner = "[SANDBOX] " if settings.DRY_RUN else ""
         if settings.DRY_RUN:
@@ -469,6 +650,7 @@ class OrderService:
             "country": addr.get("country", "US"),
             "city": addr.get("city", ""),
             "street": addr.get("street", ""),
+            "street2": addr.get("street2", ""),
             "postalCode": addr.get("zip", addr.get("postalCode", "")),
             "region": addr.get("state", addr.get("region", "")),
             "attention": addr.get("name", ""),
@@ -511,12 +693,19 @@ class OrderService:
             if candidate_codes:
                 extra_kwargs["branch"] = sorted(candidate_codes)[0]
 
-        result = adapter.submit_order(
-            customer_purchase_order=po.po_number,
-            line_items=line_items,
-            delivery_address=delivery_address,
-            **extra_kwargs,
-        )
+        try:
+            result = adapter.submit_order(
+                customer_purchase_order=po.po_number,
+                line_items=line_items,
+                delivery_address=delivery_address,
+                **extra_kwargs,
+            )
+        except Exception as exc:
+            message = order_checks.explain_error(exc, supplier.name, ordering=True)
+            self._add_event(po.order_id, "PO_SUBMIT_FAILED", {"po_number": po.po_number, "error": message})
+            self.db.commit()
+            error_type = ConnectionError if isinstance(exc, ConnectionError) else ValueError
+            raise error_type(message) from exc
 
         po.supplier_order_id = str(result.get("id") or result.get("orderNumber") or "")
         po.status = "SUBMITTED"
@@ -570,6 +759,7 @@ class OrderService:
                 logger.warning(f"Tracking poll failed for PO {po.po_number}: {exc}")
                 continue
 
+            self._record_supplier_charges(po, status)
             if not status or not status.get("tracking_number"):
                 continue
 
@@ -597,11 +787,34 @@ class OrderService:
 
         for po in found_pos:
             try:
-                self.update_tracking(po.order_id, po.tracking_number, po.carrier)
+                self.update_tracking(po.order_id, po.tracking_number, po.carrier, supplier_id=po.supplier_id)
             except Exception as exc:
                 logger.error(f"Failed to push newly-found tracking for PO {po.po_number}: {exc}")
 
         return len(found_pos)
+
+    def _record_supplier_charges(self, po: PurchaseOrder, status: Optional[Dict[str, Any]]) -> None:
+        """Stores the freight and tax the supplier actually billed, and learns from it."""
+        if not isinstance(status, dict):
+            return
+        tax = status.get("tax_total")
+        if tax is not None:
+            po.actual_tax = Decimal(str(tax))
+        freight = status.get("freight_amount")
+        if freight is None:
+            return
+        first_time = po.actual_freight is None
+        po.actual_freight = Decimal(str(freight))
+        items = [i for i in po.order.items if i.supplier_id == po.supplier_id]
+        if len(items) != 1:
+            return  # a combined freight bill cannot be split honestly between items
+        item = items[0]
+        item.shipping_cost = po.actual_freight
+        sp = self.db.query(SupplierProduct).filter(
+            SupplierProduct.product_id == item.product_id, SupplierProduct.supplier_id == po.supplier_id
+        ).first()
+        if first_time and sp and sp.free_freight_eligible is False and po.actual_freight > 0:
+            freight_service.record_billed(self.db, sp, (po.actual_freight / item.quantity).quantize(Decimal("0.01")))
 
     def poll_supplier_delivery(self) -> int:
         """
@@ -646,6 +859,7 @@ class OrderService:
                 logger.warning(f"Delivery poll failed for PO {po.po_number}: {exc}")
                 continue
 
+            self._record_supplier_charges(po, status)
             delivered_at_raw = (status or {}).get("delivered_at")
             if not delivered_at_raw:
                 continue
@@ -674,24 +888,43 @@ class OrderService:
         self,
         order_id: int,
         tracking_number: str,
-        carrier: Optional[str] = None
+        carrier: Optional[str] = None,
+        supplier_id: Optional[int] = None,
     ) -> Order:
         """
         Updates tracking info on the order's PO(s) and pushes tracking
-        to the marketplace via the adapter.
+        to the marketplace via the adapter. With supplier_id, only that
+        supplier's parcel is marked shipped.
         """
         order = self._get_order(order_id)
+        tracking_number = (tracking_number or "").strip()
+        if not tracking_number:
+            raise ValueError("Type the tracking number first.")
+        if order.status in ("CANCELLED", "DELIVERED", "COMPLETED"):
+            raise ValueError(f"Order #{order_id} is {order.status.lower()}, so tracking can't be added to it.")
 
-        # Update all POs with tracking
+        waiting = ("DRAFT", "SUBMITTED", "CONFIRMED")
         for po in order.purchase_orders:
-            if po.status in ("DRAFT", "SUBMITTED", "CONFIRMED"):
+            if po.status in waiting and supplier_id in (None, po.supplier_id):
                 po.tracking_number = tracking_number
                 po.carrier = carrier or ""
                 po.status = "SHIPPED"
                 po.shipped_at = datetime.now(timezone.utc)
 
-        order.status = "SHIPPED"
-        order.shipped_at = datetime.now(timezone.utc)
+        # A split order is only shipped once every part of it is.
+        partial = supplier_id is not None and (
+            any(po.status in waiting for po in order.purchase_orders)
+            or any(item.supplier_id != supplier_id and item.status != "ORDERED" for item in order.items)
+            or len({po.supplier_id for po in order.purchase_orders if po.status != "CANCELLED"}) > 1
+        )
+        everything_out = supplier_id is None or not (
+            any(po.status in waiting for po in order.purchase_orders)
+            or any(item.status != "ORDERED" and item.supplier_id != supplier_id for item in order.items)
+        )
+        if everything_out:
+            order.status = "SHIPPED"
+            order.shipped_at = datetime.now(timezone.utc)
+        push_error: Optional[str] = None
 
         # Push tracking to marketplace
         if order.marketplace_id:
@@ -706,7 +939,12 @@ class OrderService:
                     # multi-item order only gets its first line marked
                     # shipped on the marketplace's side, silently leaving
                     # the rest stuck even though this call reports success.
-                    real_line_ids = [item.marketplace_item_id for item in order.items if item.marketplace_item_id]
+                    real_line_ids = [
+                        item.marketplace_item_id for item in order.items
+                        if item.marketplace_item_id and (not partial or item.supplier_id == supplier_id)
+                    ]
+                    if marketplace.adapter_class == "LiveEBayAdapter" and not partial:
+                        real_line_ids = []  # eBay marks the whole order when no lines are named
                     try:
                         adapter.update_tracking(
                             order.marketplace_order_id,
@@ -723,12 +961,71 @@ class OrderService:
                     logger.info(f"Pushed tracking {tracking_number} to {marketplace.name} for order {order.marketplace_order_id}")
                 except Exception as exc:
                     logger.error(f"Failed to push tracking to {marketplace.name}: {exc}")
+                    push_error = (
+                        f"Order #{order.id}: the tracking number {tracking_number} was saved here but NOT sent to "
+                        f"{marketplace.name}. Enter it on {marketplace.name} yourself, or try again. "
+                        f"{order_checks.explain_error(exc, marketplace.name)}"
+                    )
 
         self._add_event(order.id, "TRACKING_UPDATED", {
             "tracking_number": tracking_number,
             "carrier": carrier or "",
+            **({"error": push_error} if push_error else {}),
         })
 
+        self.db.commit()
+        if push_error:
+            raise_alert(self.db, ORDER_ATTENTION, push_error, order_id=order.id)
+        order.push_error = push_error
+        return order
+
+    # ──────────────────────────────────────────────
+    # FIXING INCOMPLETE ORDERS
+    # ──────────────────────────────────────────────
+
+    ADDRESS_FIELDS = ("name", "company", "street", "street2", "city", "state", "zip", "country", "phone", "email")
+
+    def update_shipping_address(self, order_id: int, changes: Dict[str, Any], actor: str = "") -> Order:
+        order = self._get_order(order_id)
+        if any(po.status in LIVE_PO_STATUSES for po in order.purchase_orders):
+            raise ValueError("The supplier already has this order, so changing the address here would not "
+                             "change where it ships. Contact the supplier.")
+        address = dict(order.shipping_address or {})
+        for field in self.ADDRESS_FIELDS:
+            if changes.get(field) is not None:
+                address[field] = changes[field].strip()
+        if changes.get("zip") is not None:
+            address["postalCode"] = address["zip"]
+        order.shipping_address = address
+        order.buyer_name = address.get("name") or order.buyer_name
+        order.details = {**(order.details or {}), "address_edited": True}
+        for po in order.purchase_orders:
+            if po.status == "DRAFT":
+                po.shipping_address = address
+        self._add_event(order.id, "ADDRESS_EDITED", {"by": actor})
+        self.db.commit()
+        return order
+
+    def link_item_to_product(self, order_id: int, item_id: int, sku: str) -> Order:
+        order = self._get_order(order_id)
+        item = next((i for i in order.items if i.id == item_id), None)
+        if not item:
+            raise ValueError("That item is not part of this order.")
+        if item.status == "ORDERED":
+            raise ValueError("This item has already been put on a purchase order.")
+        product = self.db.query(Product).filter(Product.sku == sku.strip()).first()
+        if not product:
+            raise ValueError(f"No catalog product has the SKU '{sku.strip()}'. "
+                             "Search the Catalog page for the right SKU.")
+        item.product_id = product.id
+        item.status = "PENDING"
+        item.routing_note = None
+        item.supplier_id = None
+        item.supplier_cost = None
+        item.shipping_cost = None
+        if order.status == "ROUTED" and not any(i.status == "ROUTED" for i in order.items):
+            order.status = "PENDING_ROUTING"
+        self._add_event(order.id, "ITEM_LINKED", {"item": item.title, "sku": product.sku})
         self.db.commit()
         return order
 

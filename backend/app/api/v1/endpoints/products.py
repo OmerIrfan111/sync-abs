@@ -10,6 +10,10 @@ from app.schemas.product import (
 )
 from app.services.catalog_service import CatalogService
 
+from app.services import freight_service
+
+from app.api.deps import require_role
+
 router = APIRouter()
 
 @router.get("", response_model=PaginatedProductsResponse)
@@ -64,6 +68,9 @@ def get_filter_options(db: Session = Depends(get_db)):
 
 class SetProductImagePayload(BaseModel):
     image_url: str = Field(..., min_length=5, description="Direct URL of the product photo")
+
+MAX_IMAGE_SUGGESTIONS = 6  # how many photos "Search Web for Photos" offers
+
 
 @router.get("/{product_id}/image-suggestions")
 def get_product_image_suggestions(
@@ -161,12 +168,12 @@ def get_product_image_suggestions(
     # No stock-photo fallback: a generic picture of a different kind of
     # product must never be offered as a candidate for this one.
 
-    # Raised from 15 alongside the max_results caps above (2026-10-10) — no
-    # reason to truncate what was already fetched down to a third of it.
+    # Many results are fetched so the relevance filter has enough to choose
+    # from; only the best few are offered.
     return {
         "product_id": product_id,
         "query_used": query_used,
-        "suggestions": ordered_urls[:40],
+        "suggestions": ordered_urls[:MAX_IMAGE_SUGGESTIONS],
         "candidates": [
             {
                 "image_url": c.image_url,
@@ -174,7 +181,7 @@ def get_product_image_suggestions(
                 "source": c.source,
                 "snippet": c.snippet
             }
-            for c in web_candidates[:40]
+            for c in web_candidates[:MAX_IMAGE_SUGGESTIONS]
         ]
     }
 
@@ -382,6 +389,11 @@ def create_walmart_new_item(product_id: int, payload: WalmartNewItemPayload, db:
 
 @router.get("/{product_id}", response_model=ProductResponse)
 def get_product(product_id: int, db: Session = Depends(get_db)):
+    # Ask D&H about free freight when someone opens a product, so the warning
+    # does not wait for the background check to reach it.
+    record = db.query(Product).filter(Product.id == product_id).first()
+    if record:
+        freight_service.refresh_offers(db, record)
     service = CatalogService(db)
     product = service.get_product_by_id(product_id)
     if not product:
@@ -434,7 +446,7 @@ def update_product(product_id: int, payload: ProductUpdate, db: Session = Depend
     return service.get_product_by_id(product.id)
 
 @router.delete("/{product_id}", status_code=status.HTTP_200_OK)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
+def delete_product(product_id: int, db: Session = Depends(get_db), _: object = Depends(require_role("admin"))):
     """
     Deletes a product and, via DB cascade, every Listing row attached to it.
     Real incident class this must not repeat: deleting a product that still
