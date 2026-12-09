@@ -29,6 +29,7 @@ def list_products(
     max_price: Optional[Decimal] = Query(None, description="Maximum lowest-supplier-cost"),
     marketplace_id: Optional[int] = Query(None, description="Only products currently listed on this marketplace"),
     walmart_match_status: Optional[str] = Query(None, description="matchable | not_matchable | unchecked"),
+    listed: Optional[bool] = Query(None, description="true = on at least one store, false = not on any store"),
     db: Session = Depends(get_db)
 ):
     service = CatalogService(db)
@@ -45,6 +46,7 @@ def list_products(
         max_price=max_price,
         marketplace_id=marketplace_id,
         walmart_match_status=walmart_match_status,
+        listed=listed,
     )
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 

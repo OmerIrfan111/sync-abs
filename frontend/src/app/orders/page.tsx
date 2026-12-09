@@ -114,9 +114,16 @@ export default function OrdersPage() {
   const [pagesShown, setPagesShown] = useState(1);
   const [totalOrders, setTotalOrders] = useState(0);
 
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const dateOrderError = dateFrom && dateTo && dateFrom > dateTo ? "The 'from' date is after the 'to' date." : "";
+
   const loadOrders = async (pages = pagesShown) => {
+    if (dateOrderError) return;
     try {
-      const query = selectedStatus !== "ALL" ? `?status=${selectedStatus}&page_size=100` : "?page_size=100";
+      let query = selectedStatus !== "ALL" ? `?status=${selectedStatus}&page_size=100` : "?page_size=100";
+      if (dateFrom) query += `&date_from=${dateFrom}`;
+      if (dateTo) query += `&date_to=${dateTo}`;
       const results = await Promise.all(
         Array.from({ length: pages }, (_, i) =>
           fetchApi<{ orders: Order[]; total: number }>(`/orders${query}&page=${i + 1}`)
@@ -143,7 +150,7 @@ export default function OrdersPage() {
   useEffect(() => {
     setPagesShown(1);
     loadOrders(1);
-  }, [selectedStatus]);
+  }, [selectedStatus, dateFrom, dateTo]);
 
   useEffect(() => {
     loadStats();
@@ -566,6 +573,28 @@ export default function OrdersPage() {
         })}
       </div>
 
+      {/* Date filter */}
+      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+        <span className="font-semibold text-gray-700">Order date:</span>
+        <label className="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5">
+          <span className="text-gray-500">From</span>
+          <input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} className="text-xs text-gray-900 focus:outline-none" />
+        </label>
+        <label className="flex items-center gap-1.5 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5">
+          <span className="text-gray-500">To</span>
+          <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} className="text-xs text-gray-900 focus:outline-none" />
+        </label>
+        {(dateFrom || dateTo) && (
+          <button
+            onClick={() => { setDateFrom(""); setDateTo(""); }}
+            className="inline-flex items-center gap-1 text-rose-700 hover:text-rose-800 px-3 py-1.5 bg-rose-50 rounded-lg border border-rose-200 font-medium"
+          >
+            Clear dates
+          </button>
+        )}
+        {dateOrderError && <span role="alert" className="font-semibold text-rose-700">{dateOrderError}</span>}
+      </div>
+
       {/* Orders Table */}
       <div className="bg-white rounded-lg overflow-hidden border border-gray-100">
         <div className="overflow-x-auto">
@@ -614,6 +643,9 @@ export default function OrdersPage() {
                         <td className="px-6 py-3.5">
                           <div className="font-semibold text-gray-900">#{order.id}</div>
                           <div className="text-[11px] text-gray-500 font-mono">{order.marketplace_order_id}</div>
+                          <div className="text-[11px] text-gray-500">
+                            {new Date((order.ordered_at || order.created_at) as string).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
+                          </div>
                         </td>
                         <td className="px-4 py-3.5">
                           <span className="text-xs font-medium px-2.5 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-900">
@@ -723,9 +755,10 @@ export default function OrdersPage() {
                             )}
                             <button
                               onClick={() => toggleExpand(order.id)}
-                              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100"
+                              className="px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 transition-colors inline-flex items-center gap-1"
                             >
-                              {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                              {isExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                              <span>{isExpanded ? "Hide Details" : "View Details"}</span>
                             </button>
                           </div>
                         </td>

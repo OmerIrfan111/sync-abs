@@ -531,8 +531,22 @@ class CatalogService:
         max_price: Optional[Decimal] = None,
         marketplace_id: Optional[int] = None,
         walmart_match_status: Optional[str] = None,
+        listed: Optional[bool] = None,
     ) -> Tuple[List[ProductResponse], int]:
         query = self.db.query(Product)
+
+        if listed is not None:
+            # "Listed" = at least one listing that is still on a store
+            # (withdrawn or errored listings do not count).
+            live_listing_ids = (
+                self.db.query(Listing.product_id)
+                .filter(Listing.status.notin_(["WITHDRAWN", "ERROR"]))
+                .distinct()
+            )
+            if listed:
+                query = query.filter(Product.id.in_(live_listing_ids))
+            else:
+                query = query.filter(~Product.id.in_(live_listing_ids))
 
         if search:
             pattern = f"%{search}%"

@@ -51,6 +51,7 @@ export default function CatalogPage() {
   const [inStockOnly, setInStockOnly] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState("");
   const [walmartMatchStatus, setWalmartMatchStatus] = useState("");
+  const [listedFilter, setListedFilter] = useState("");
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [suppliers, setSuppliers] = useState<{ id: number; name: string }[]>([]);
@@ -315,6 +316,7 @@ export default function CatalogPage() {
       if (minPrice) params.append("min_price", minPrice);
       if (maxPrice) params.append("max_price", maxPrice);
       if (walmartMatchStatus) params.append("walmart_match_status", walmartMatchStatus);
+      if (listedFilter) params.append("listed", listedFilter);
 
       const res = await fetchApi<{
         items: Product[];
@@ -356,7 +358,7 @@ export default function CatalogPage() {
 
   useEffect(() => {
     loadProducts();
-  }, [page, selectedBrand, selectedCategory, inStockOnly, selectedSupplierId, walmartMatchStatus]);
+  }, [page, selectedBrand, selectedCategory, inStockOnly, selectedSupplierId, walmartMatchStatus, listedFilter]);
 
   // Opens the same unified drawer when arriving via a deep link, e.g.
   // /catalog?openProduct=123 from the Listings page's "Edit"/"List a
@@ -393,11 +395,12 @@ export default function CatalogPage() {
     setMinPrice("");
     setMaxPrice("");
     setWalmartMatchStatus("");
+    setListedFilter("");
     setPage(1);
   };
 
   const hasActiveFilters = Boolean(
-    searchQuery || selectedBrand || selectedCategory || inStockOnly || selectedSupplierId || minPrice || maxPrice || walmartMatchStatus
+    searchQuery || selectedBrand || selectedCategory || inStockOnly || selectedSupplierId || minPrice || maxPrice || walmartMatchStatus || listedFilter
   );
 
   return (
@@ -475,6 +478,17 @@ export default function CatalogPage() {
             {suppliers.map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
+          </select>
+
+          <select
+            value={listedFilter}
+            onChange={(e) => { setListedFilter(e.target.value); setPage(1); }}
+            title="Whether the product is currently on at least one of your stores"
+            className="px-3 py-1.5 bg-white border border-gray-300 rounded-lg text-xs text-[#1a1a1a] font-medium focus:outline-none focus:border-[#0a0a0a] focus:ring-2 focus:ring-[#0a0a0a]/[0.06]"
+          >
+            <option value="">Listed: Any</option>
+            <option value="true">Listed</option>
+            <option value="false">Not Listed</option>
           </select>
 
           <select

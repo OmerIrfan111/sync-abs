@@ -1,4 +1,5 @@
 import logging
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -176,14 +177,27 @@ def update_auto_order_settings(payload: AutoOrderSettingsUpdate, db: Session = D
 def list_orders(
     status: Optional[str] = Query(None, description="Filter by status"),
     marketplace_id: Optional[int] = Query(None, description="Filter by marketplace"),
+    date_from: Optional[date] = Query(None, description="Only orders placed on or after this day"),
+    date_to: Optional[date] = Query(None, description="Only orders placed on or before this day"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(status_code=400, detail="The 'from' date is after the 'to' date. Please swap them.")
+
     query = db.query(Order).options(
         joinedload(Order.marketplace),
         joinedload(Order.items),
     )
+
+    # The day an order was placed on the marketplace; falls back to when we
+    # first saw it if the marketplace did not give a time.
+    placed_at = func.coalesce(Order.ordered_at, Order.created_at)
+    if date_from:
+        query = query.filter(placed_at >= datetime.combine(date_from, time.min))
+    if date_to:
+        query = query.filter(placed_at < datetime.combine(date_to + timedelta(days=1), time.min))
 
     if status:
         query = query.filter(Order.status == status.upper())
