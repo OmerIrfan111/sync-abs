@@ -10,8 +10,10 @@ export interface PublishCheck {
   advice: string | null; // what to do about it
 }
 
-export const checkBeforePublish = (productId: number) =>
-  fetchApi<PublishCheck>(`/operations/products/${productId}/publish-warnings`);
+export const checkBeforePublish = (productId: number, marketplaceId?: number) =>
+  fetchApi<PublishCheck>(
+    `/operations/products/${productId}/publish-warnings${marketplaceId ? `?marketplace_id=${marketplaceId}` : ""}`
+  );
 
 export default function PublishWarning({
   check,

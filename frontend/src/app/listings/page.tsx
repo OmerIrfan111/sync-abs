@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { fetchApi, Listing } from "@/lib/api";
 import PublishWarning, { checkBeforePublish, PublishCheck } from "@/components/PublishWarning";
+import PriceBreakdown from "@/components/PriceBreakdown";
 
 
 const STATIC_ALL_TAB = { id: "ALL", name: "All Stores" };
@@ -27,6 +28,7 @@ export default function ListingsPage() {
   const [selectedTab, setSelectedTab] = useState("ALL");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [priceDetailsId, setPriceDetailsId] = useState<number | null>(null);
   const [deleteConfirmListing, setDeleteConfirmListing] = useState<Listing | null>(null);
   const [deletingListingId, setDeletingListingId] = useState<number | null>(null);
   const [checkingStatusId, setCheckingStatusId] = useState<number | null>(null);
@@ -107,7 +109,7 @@ export default function ListingsPage() {
 
     try {
       if (!shouldHide && !warningAccepted) {
-        const check = await checkBeforePublish(listing.product_id);
+        const check = await checkBeforePublish(listing.product_id, listing.marketplace_id);
         if (check.warnings.length > 0) {
           setPendingRelist({ check, listing });
           return;
@@ -332,7 +334,26 @@ export default function ListingsPage() {
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-[#767676]">From your pricing rules</span>
+                          <span className="text-[11px] text-[#767676] block">From your pricing rules</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setPriceDetailsId(priceDetailsId === listing.id ? null : listing.id)}
+                          aria-expanded={priceDetailsId === listing.id}
+                          className="mt-1 text-[11px] font-medium text-[#A8560A] underline"
+                        >
+                          {priceDetailsId === listing.id ? "Hide price details" : "Price details"}
+                        </button>
+                        {priceDetailsId === listing.id && (
+                          <div className="mt-2 w-72">
+                            <PriceBreakdown
+                              productId={listing.product_id}
+                              marketplaceId={listing.marketplace_id}
+                              price={Number(listing.selling_price)}
+                              storeName={listing.marketplace_name || undefined}
+                              mode={listing.price_mode === "MANUAL" ? "MANUAL" : "RULE"}
+                            />
+                          </div>
                         )}
                       </td>
 

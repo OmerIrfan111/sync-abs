@@ -719,6 +719,7 @@ class LiveWalmartAdapter(MarketplaceAdapter):
                 "quantity": qty,
                 "unit_price": unit_price,
                 "item_id": str(line.get("lineNumber") or ""),
+                "listing_ref": line_sku,  # our Walmart listings are keyed by SKU
             })
 
         if statuses and all(s == "Cancelled" for s in statuses):

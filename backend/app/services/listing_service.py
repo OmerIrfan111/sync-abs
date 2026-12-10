@@ -91,10 +91,13 @@ class ListingService:
         )
 
     def _check_not_a_loss(self, price: Decimal, effective_cost: Decimal, marketplace: Marketplace, pricing_service) -> None:
-        break_even = pricing_service.break_even(effective_cost, pricing_service.marketplace_fee(marketplace.id))
+        fee = pricing_service.marketplace_fee(marketplace.id)
+        fixed = pricing_service.fixed_fee(marketplace.id)
+        break_even = pricing_service.break_even(effective_cost, fee, fixed)
         if Decimal(str(price)) < break_even:
-            fee = pricing_service.marketplace_fee(marketplace.id)
             fee_text = f" and {marketplace.name}'s {fee}% fee" if fee is not None else ""
+            if fixed > 0:
+                fee_text += f" plus ${fixed:.2f} per order"
             raise ValueError(
                 f"${Decimal(str(price)):.2f} would lose money: your cost is ${effective_cost:.2f} with shipping{fee_text}. "
                 f"The lowest price that does not lose money is ${break_even:.2f}."

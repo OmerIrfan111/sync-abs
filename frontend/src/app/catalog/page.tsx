@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { fetchApi, Product, Listing } from "@/lib/api";
 import PublishWarning, { checkBeforePublish, PublishCheck } from "@/components/PublishWarning";
+import PriceBreakdown from "@/components/PriceBreakdown";
 
 // Lists and previews use the small (~500px) rendition when one is stored;
 // the full-size original (often ~1 MB) is kept for marketplace uploads.
@@ -220,7 +221,7 @@ export default function CatalogPage() {
     setPublishError(null);
     try {
       if (!warningAccepted) {
-        const check = await checkBeforePublish(product.id);
+        const check = await checkBeforePublish(product.id, targetMarketplaceId);
         if (check.warnings.length > 0) {
           setPendingPublish({
             check,
@@ -1386,6 +1387,17 @@ export default function CatalogPage() {
                           );
                         })()}
                       </div>
+                    </div>
+
+                    <div>
+                      <div className="text-xs text-[#1a1a1a] font-semibold mb-1">How this price adds up</div>
+                      <PriceBreakdown
+                        productId={selectedProduct.id}
+                        marketplaceId={selectedChannelId}
+                        price={drawerCustomPrice && Number(drawerCustomPrice) > 0 ? Number(drawerCustomPrice) : null}
+                        storeName={marketplaces.find((m) => m.id === selectedChannelId)?.name}
+                        mode={drawerCustomPrice ? "MANUAL" : "RULE"}
+                      />
                     </div>
 
                     {(() => {

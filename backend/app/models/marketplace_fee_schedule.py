@@ -20,6 +20,7 @@ class MarketplaceFeeSchedule(Base, TimestampMixin):
     id = Column(Integer, primary_key=True, index=True)
     marketplace_id = Column(Integer, ForeignKey("marketplaces.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     fee_percentage = Column(Numeric(5, 2), nullable=False, default=0)
+    fixed_fee = Column(Numeric(10, 2), nullable=True)  # per-order charge on top of the %, e.g. eBay $0.40
     notes = Column(Text, nullable=True)
 
     marketplace = relationship("Marketplace")

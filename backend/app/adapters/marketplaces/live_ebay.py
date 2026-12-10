@@ -606,6 +606,7 @@ class LiveEBayAdapter(MarketplaceAdapter):
         items = [
             {
                 "item_id": line.get("lineItemId", ""),
+                "listing_ref": line.get("legacyItemId", ""),  # the eBay item number we listed
                 "sku": line.get("sku", ""),
                 "title": line.get("title", ""),
                 "quantity": int(line.get("quantity", 1)),

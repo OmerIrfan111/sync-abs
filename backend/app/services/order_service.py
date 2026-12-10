@@ -254,17 +254,8 @@ class OrderService:
             qty = int(item_data.get("quantity", 1))
             unit_price = Decimal(str(item_data.get("unit_price", 0)))
 
-            # Try to match to internal product/listing
-            product = None
-            listing = None
-            if sku:
-                product = self.db.query(Product).filter(Product.sku == sku).first()
-                if product:
-                    listing = self.db.query(Listing).filter(
-                        Listing.product_id == product.id,
-                        Listing.marketplace_id == marketplace.id,
-                        Listing.status == "ACTIVE"
-                    ).first()
+            # Which of our listings sold this (and so which product to buy).
+            product, listing = self.match_listing(marketplace.id, sku, item_data.get("listing_ref"))
 
             order_item = OrderItem(
                 order_id=order.id,
@@ -1006,6 +997,33 @@ class OrderService:
         self.db.commit()
         return order
 
+    def match_listing(self, marketplace_id: Optional[int], sku: Optional[str], listing_ref: Optional[str]):
+        """Finds which of our listings sold an order line, and its product.
+        1. The store's own listing id (eBay item number, Walmart SKU).
+        2. The SKU (we list under our product SKU), ignoring case and spaces.
+        Any listing status counts: the last unit selling usually pauses the
+        listing before the order is downloaded."""
+        from app.models.listing import Listing
+        product, listing = None, None
+        ref = (listing_ref or "").strip()
+        if ref and marketplace_id:
+            listing = self.db.query(Listing).filter(
+                Listing.marketplace_id == marketplace_id, Listing.external_listing_id == ref
+            ).first()
+            product = listing.product if listing else None
+        clean_sku = (sku or "").strip()
+        if not product and clean_sku:
+            product = (
+                self.db.query(Product).filter(Product.sku == clean_sku).first()
+                or self.db.query(Product).filter(func.lower(Product.sku) == clean_sku.lower()).first()
+            )
+        if product and not listing and marketplace_id:
+            candidates = self.db.query(Listing).filter(
+                Listing.product_id == product.id, Listing.marketplace_id == marketplace_id
+            ).all()
+            listing = next((l for l in candidates if l.status == "ACTIVE"), candidates[0] if candidates else None)
+        return product, listing
+
     def link_item_to_product(self, order_id: int, item_id: int, sku: str) -> Order:
         order = self._get_order(order_id)
         item = next((i for i in order.items if i.id == item_id), None)
@@ -1018,6 +1036,8 @@ class OrderService:
             raise ValueError(f"No catalog product has the SKU '{sku.strip()}'. "
                              "Search the Catalog page for the right SKU.")
         item.product_id = product.id
+        _, listing = self.match_listing(order.marketplace_id, product.sku, None)
+        item.listing_id = listing.id if listing else None
         item.status = "PENDING"
         item.routing_note = None
         item.supplier_id = None

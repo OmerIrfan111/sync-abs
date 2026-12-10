@@ -22,11 +22,21 @@ admin_only = [Depends(require_role("admin"))]
 
 
 @router.get("/products/{product_id}/publish-warnings")
-def publish_warnings(product_id: int, db: Session = Depends(get_db)):
+def publish_warnings(product_id: int, marketplace_id: Optional[int] = None, db: Session = Depends(get_db)):
     product = db.query(Product).filter(Product.id == product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="That product no longer exists.")
-    return freight_service.publish_warnings(db, product)
+    result = freight_service.publish_warnings(db, product)
+    if marketplace_id:
+        from app.models.marketplace import Marketplace
+        from app.services.pricing_service import PricingService
+        store = db.query(Marketplace).filter(Marketplace.id == marketplace_id).first()
+        if store and PricingService(db).marketplace_fee(store.id) is None:
+            result["warnings"].append(
+                f"{store.name}'s fee is not set, so the price only covers your cost and shipping, not what "
+                f"{store.name} keeps from each sale. Set it under Store Fees on the Pricing & Stock Rules page."
+            )
+    return result
 
 
 # ── Handling time ──

@@ -36,6 +36,10 @@ class OrderItemResponse(BaseModel):
     status: str = "PENDING"
     routing_note: Optional[str] = None
     product_sku: Optional[str] = None
+    # The listing of ours that sold this line (None = not listed through this app)
+    listing_status: Optional[str] = None
+    listing_price: Optional[Decimal] = None
+    listing_price_mode: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -89,6 +93,10 @@ class OrderResponse(BaseModel):
     ship_by: Optional[datetime] = None
     tax_total: Optional[Decimal] = None
     created_at: Optional[datetime] = None
+    # OUR_LISTINGS = every line sold from a listing made in this app; PARTLY;
+    # NOT_LISTED = none of it was listed through this app (link items first).
+    source: str = "NOT_LISTED"
+    items_from_listings: int = 0
 
     class Config:
         from_attributes = True

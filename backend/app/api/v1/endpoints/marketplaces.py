@@ -299,12 +299,13 @@ def get_fee_schedule(marketplace_id: int, db: Session = Depends(get_db)):
         MarketplaceFeeSchedule.marketplace_id == marketplace_id
     ).first()
     if not schedule:
-        return {"marketplace_id": marketplace_id, "marketplace_name": marketplace.name, "fee_percentage": None, "notes": None}
+        return {"marketplace_id": marketplace_id, "marketplace_name": marketplace.name, "fee_percentage": None, "fixed_fee": None, "notes": None}
 
     return {
         "marketplace_id": marketplace_id,
         "marketplace_name": marketplace.name,
         "fee_percentage": schedule.fee_percentage,
+        "fixed_fee": schedule.fixed_fee,
         "notes": schedule.notes,
     }
 
@@ -331,8 +332,16 @@ def update_fee_schedule(marketplace_id: int, payload: dict, db: Session = Depend
         fee_dec = Decimal(str(fee_percentage))
     except InvalidOperation:
         raise HTTPException(status_code=400, detail="fee_percentage must be a number")
-    if fee_dec < 0 or fee_dec > 100:
-        raise HTTPException(status_code=400, detail="fee_percentage must be between 0 and 100")
+    if fee_dec < 0 or fee_dec >= 60:
+        raise HTTPException(status_code=400, detail="The store fee must be a percent from 0 to 60.")
+    fixed_dec = None
+    if payload.get("fixed_fee") not in (None, ""):
+        try:
+            fixed_dec = Decimal(str(payload.get("fixed_fee")))
+        except InvalidOperation:
+            raise HTTPException(status_code=400, detail="The fixed fee per order must be a dollar amount, e.g. 0.40.")
+        if fixed_dec < 0 or fixed_dec > 100:
+            raise HTTPException(status_code=400, detail="The fixed fee per order must be between $0 and $100.")
 
     schedule = db.query(MarketplaceFeeSchedule).filter(
         MarketplaceFeeSchedule.marketplace_id == marketplace_id
@@ -344,7 +353,9 @@ def update_fee_schedule(marketplace_id: int, payload: dict, db: Session = Depend
         schedule.fee_percentage = fee_dec
         if payload.get("notes") is not None:
             schedule.notes = payload.get("notes")
+    schedule.fixed_fee = fixed_dec
 
     db.commit()
-    return {"success": True, "marketplace_id": marketplace_id, "fee_percentage": str(schedule.fee_percentage)}
+    return {"success": True, "marketplace_id": marketplace_id, "fee_percentage": str(schedule.fee_percentage),
+            "fixed_fee": str(schedule.fixed_fee) if schedule.fixed_fee is not None else None}
 

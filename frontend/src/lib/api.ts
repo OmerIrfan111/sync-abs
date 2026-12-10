@@ -252,11 +252,15 @@ export interface OrderItem {
   quantity: number;
   unit_price: number;
   supplier_cost?: number | null;
+  shipping_cost?: number | null;
   supplier_id?: number | null;
   supplier_name?: string | null;
   status: string;
   routing_note?: string | null;
   product_sku?: string | null;
+  listing_status?: string | null;
+  listing_price?: number | null;
+  listing_price_mode?: "RULE" | "MANUAL" | null;
 }
 
 export interface PurchaseOrder {
@@ -302,6 +306,9 @@ export interface Order {
   delivered_at?: string | null;
   notes?: string | null;
   items_count: number;
+  // OUR_LISTINGS = sold from listings made in this app; PARTLY; NOT_LISTED = link items before routing
+  source?: "OUR_LISTINGS" | "PARTLY" | "NOT_LISTED";
+  items_from_listings?: number;
   auto_order_status?: string | null;
   auto_order_note?: string | null;
   created_at?: string | null;

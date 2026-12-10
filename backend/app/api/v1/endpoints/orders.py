@@ -36,6 +36,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _source(order: Order) -> dict:
+    """Whether the order was sold from listings made in this app."""
+    items = order.items or []
+    ours = sum(1 for i in items if i.listing_id)
+    if items and ours == len(items):
+        source = "OUR_LISTINGS"
+    elif ours:
+        source = "PARTLY"
+    else:
+        source = "NOT_LISTED"
+    return {"source": source, "items_from_listings": ours}
+
+
 def _order_to_response(order: Order) -> OrderResponse:
     """Converts an Order model to an OrderResponse schema."""
     return OrderResponse(
@@ -60,6 +73,7 @@ def _order_to_response(order: Order) -> OrderResponse:
         ship_by=order.ship_by,
         tax_total=order.tax_total,
         items_count=len(order.items) if order.items else 0,
+        **_source(order),
         created_at=order.created_at,
     )
 
@@ -85,6 +99,9 @@ def _order_to_detail(order: Order, db: Session) -> OrderDetailResponse:
             status=item.status,
             routing_note=item.routing_note,
             product_sku=item.product.sku if item.product else None,
+            listing_status=item.listing.status if item.listing else None,
+            listing_price=item.listing.selling_price if item.listing else None,
+            listing_price_mode=("MANUAL" if item.listing.price_mode == "MANUAL" else "RULE") if item.listing else None,
         ))
 
     pos = []
@@ -181,6 +198,8 @@ def list_orders(
     date_to: Optional[date] = Query(None, description="Only orders placed on or before this day"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    source: Optional[str] = Query(None, pattern="^(ours|other)$",
+                                  description="ours = sold from listings made in this app; other = needs linking"),
     db: Session = Depends(get_db),
 ):
     if date_from and date_to and date_from > date_to:
@@ -203,6 +222,14 @@ def list_orders(
         query = query.filter(Order.status == status.upper())
     if marketplace_id:
         query = query.filter(Order.marketplace_id == marketplace_id)
+
+    if source:
+        has_listed = db.query(OrderItem.order_id).filter(OrderItem.listing_id.isnot(None))
+        has_unlisted = db.query(OrderItem.order_id).filter(OrderItem.listing_id.is_(None))
+        if source == "ours":  # every item was sold from a listing made in this app
+            query = query.filter(Order.id.in_(has_listed), ~Order.id.in_(has_unlisted))
+        else:  # at least one item was not listed through this app
+            query = query.filter(Order.id.in_(has_unlisted))
 
     total = query.count()
     orders = query.order_by(desc(Order.created_at)).offset(

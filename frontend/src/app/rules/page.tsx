@@ -33,6 +33,7 @@ import {
   Marketplace
 } from "@/lib/api";
 import HandlingTime from "@/components/HandlingTime";
+import StoreFees from "@/components/StoreFees";
 
 export default function RulesPage() {
   const [loading, setLoading] = useState(true);
@@ -431,6 +432,8 @@ export default function RulesPage() {
           })}
         </div>
       </div>
+
+      <StoreFees marketplaces={marketplaces} />
 
       <HandlingTime marketplaces={marketplaces} />
 

@@ -69,6 +69,32 @@ const AUTO_ORDER_BADGE: Record<string, { label: string; cls: string }> = {
 
 // Why automatic ordering did or did not happen. Held / failed orders are the
 // ones a person has to act on, so the reason is shown right under the badge.
+// Whether the order was sold from listings made in this app. Those route
+// straight to a supplier; others need each item linked to a product first.
+function SourceTag({ order }: { order: Order }) {
+  if (order.source === "OUR_LISTINGS") {
+    return (
+      <div className="mt-1.5 inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-emerald-50 border-emerald-200 text-emerald-900">
+        Your listing
+      </div>
+    );
+  }
+  if (order.source === "PARTLY") {
+    return (
+      <div className="mt-1.5 inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-amber-50 border-amber-200 text-amber-900"
+        title="Some items were not listed through this app: open View Details and link them to a product">
+        {order.items_from_listings} of {order.items_count} from your listings
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1.5 inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-rose-50 border-rose-200 text-rose-900"
+      title="Not listed through this app: open View Details and link each item to a product before routing">
+      Not listed through this app
+    </div>
+  );
+}
+
 function AutoOrderNote({ status, note }: { status?: string | null; note?: string | null }) {
   if (!status || !AUTO_ORDER_BADGE[status]) return null;
   const { label, cls } = AUTO_ORDER_BADGE[status];
@@ -116,6 +142,7 @@ export default function OrdersPage() {
 
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<"" | "ours" | "other">("");
   const dateOrderError = dateFrom && dateTo && dateFrom > dateTo ? "The 'from' date is after the 'to' date." : "";
 
   const loadOrders = async (pages = pagesShown) => {
@@ -124,6 +151,7 @@ export default function OrdersPage() {
       let query = selectedStatus !== "ALL" ? `?status=${selectedStatus}&page_size=100` : "?page_size=100";
       if (dateFrom) query += `&date_from=${dateFrom}`;
       if (dateTo) query += `&date_to=${dateTo}`;
+      if (sourceFilter) query += `&source=${sourceFilter}`;
       const results = await Promise.all(
         Array.from({ length: pages }, (_, i) =>
           fetchApi<{ orders: Order[]; total: number }>(`/orders${query}&page=${i + 1}`)
@@ -150,7 +178,7 @@ export default function OrdersPage() {
   useEffect(() => {
     setPagesShown(1);
     loadOrders(1);
-  }, [selectedStatus, dateFrom, dateTo]);
+  }, [selectedStatus, dateFrom, dateTo, sourceFilter]);
 
   useEffect(() => {
     loadStats();
@@ -593,6 +621,16 @@ export default function OrdersPage() {
           </button>
         )}
         {dateOrderError && <span role="alert" className="font-semibold text-rose-700">{dateOrderError}</span>}
+        <span className="font-semibold text-gray-700 sm:ml-4">Sold from:</span>
+        <select
+          value={sourceFilter}
+          onChange={(e) => setSourceFilter(e.target.value as "" | "ours" | "other")}
+          className="bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs text-gray-900 font-medium focus:outline-none focus:border-gray-900"
+        >
+          <option value="">Any listing</option>
+          <option value="ours">Your listings (ready to route)</option>
+          <option value="other">Not listed through this app (link first)</option>
+        </select>
       </div>
 
       {/* Orders Table */}
@@ -651,6 +689,7 @@ export default function OrdersPage() {
                           <span className="text-xs font-medium px-2.5 py-0.5 rounded bg-gray-100 border border-gray-200 text-gray-900">
                             {order.marketplace_name || "—"}
                           </span>
+                          <SourceTag order={order} />
                         </td>
                         <td className="px-4 py-3.5">
                           <div className="text-xs font-medium text-gray-900">{order.buyer_name || "—"}</div>
@@ -785,8 +824,10 @@ export default function OrdersPage() {
                                           <th className="px-4 py-2 text-left">Item</th>
                                           <th className="px-4 py-2 text-left">SKU</th>
                                           <th className="px-4 py-2 text-right">Qty</th>
-                                          <th className="px-4 py-2 text-right">Unit Price</th>
+                                          <th className="px-4 py-2 text-right">Sold For</th>
                                           <th className="px-4 py-2 text-right">Supplier Cost</th>
+                                          <th className="px-4 py-2 text-right">Shipping</th>
+                                          <th className="px-4 py-2 text-right">Store Fee</th>
                                           <th className="px-4 py-2 text-right">Est. Profit</th>
                                           <th className="px-4 py-2 text-left">Supplier</th>
                                           <th className="px-4 py-2 text-left">Status</th>
@@ -796,15 +837,37 @@ export default function OrdersPage() {
                                         {detail.items.map((item) => {
                                           const cost = item.supplier_cost ? Number(item.supplier_cost) * item.quantity : null;
                                           const revenue = Number(item.unit_price) * item.quantity;
-                                          const profit = cost !== null ? revenue - cost : null;
+                                          const shipping = Number(item.shipping_cost || 0);
+                                          // The store's fee is per order: each item carries its share by price.
+                                          const itemsRevenue = detail.items.reduce((s, i) => s + Number(i.unit_price) * i.quantity, 0);
+                                          const fee = itemsRevenue > 0 ? Number(detail.marketplace_fees || 0) * (revenue / itemsRevenue) : 0;
+                                          const profit = cost !== null ? revenue - cost - shipping - fee : null;
                                           return (
                                             <tr key={item.id}>
-                                              <td className="px-4 py-2 font-medium text-gray-900 max-w-xs truncate">{item.title || "Unknown Item"}</td>
+                                              <td className="px-4 py-2 font-medium text-gray-900 max-w-xs">
+                                                <div className="truncate">{item.title || "Unknown Item"}</div>
+                                                {item.listing_id ? (
+                                                  <div className="text-[10px] font-semibold text-emerald-800 mt-0.5">
+                                                    Your {order.marketplace_name || "store"} listing
+                                                    {item.listing_price != null && <> at ${Number(item.listing_price).toFixed(2)}</>}
+                                                    {item.listing_price_mode === "MANUAL" ? " (your price)" : " (rule price)"}
+                                                  </div>
+                                                ) : (
+                                                  <div className="text-[10px] font-semibold text-rose-800 mt-0.5">
+                                                    Not listed through this app{item.product_id ? " (matched to a product by SKU)" : ": link it to a product below"}
+                                                  </div>
+                                                )}
+                                              </td>
                                               <td className="px-4 py-2 font-mono text-[#A8560A]">{item.sku || "—"}</td>
                                               <td className="px-4 py-2 text-right">{item.quantity}</td>
-                                              <td className="px-4 py-2 text-right">${Number(item.unit_price).toFixed(2)}</td>
+                                              <td className="px-4 py-2 text-right">${revenue.toFixed(2)}</td>
                                               <td className="px-4 py-2 text-right">{cost !== null ? `$${cost.toFixed(2)}` : "—"}</td>
-                                              <td className={`px-4 py-2 text-right font-semibold ${profit !== null && profit >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                                              <td className="px-4 py-2 text-right">{cost !== null ? `$${shipping.toFixed(2)}` : "—"}</td>
+                                              <td className="px-4 py-2 text-right">${fee.toFixed(2)}</td>
+                                              <td
+                                                className={`px-4 py-2 text-right font-semibold ${profit !== null && profit >= 0 ? "text-emerald-700" : "text-rose-600"}`}
+                                                title="Sold for − supplier cost − shipping − store fee"
+                                              >
                                                 {profit !== null ? `$${profit.toFixed(2)}` : "—"}
                                               </td>
                                               <td className="px-4 py-2">{item.supplier_name || "—"}</td>
