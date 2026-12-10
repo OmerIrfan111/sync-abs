@@ -571,11 +571,13 @@ def preview_rules_calculation(
             "store_fee_percentage": float(breakdown["fee_percentage"]) if breakdown["fee_percentage"] is not None else None,
             "break_even_price": float(breakdown["break_even"]) if breakdown["break_even"] is not None else None,
             "raised_to_break_even": breakdown["floor_applied"],
+            "map_price": float(breakdown["map_price"]) if breakdown["map_price"] is not None else None,
+            "raised_to_map": breakdown["map_applied"],
             "rule_text": breakdown["rule_text"],
             "rule_price": float(breakdown["rule_price"]),
             "store_fixed_fee": float(breakdown["fixed_fee"]),
             # Every amount behind the rule price, and behind 'price' when given.
-            "rule_price_details": pricing_service.explain(calculated_price, effective_cost, marketplace_id) if effective_cost > 0 else None,
-            "price_details": pricing_service.explain(price, effective_cost, marketplace_id) if price and effective_cost > 0 else None,
+            "rule_price_details": pricing_service.explain(calculated_price, effective_cost, marketplace_id, product.id) if effective_cost > 0 else None,
+            "price_details": pricing_service.explain(price, effective_cost, marketplace_id, product.id) if price and effective_cost > 0 else None,
         }
     }

@@ -240,7 +240,8 @@ class CatalogService:
                 shipping_source="default" if base_shipping is not None else None,
                 shipping_status="valid" if base_shipping is not None else "valid",
                 shipping_updated_at=now if base_shipping is not None else None,
-                last_seen_at=now
+                last_seen_at=now,
+                map_price=item.map_price,
             )
             self.db.add(supplier_prod)
             self.db.flush()  # populate supplier_prod.id for warehouse_stock FK below
@@ -291,6 +292,15 @@ class CatalogService:
                 supplier_prod.shipping_updated_at = now
 
             supplier_prod.last_seen_at = now
+            if supplier_prod.map_price != item.map_price:
+                logs.append(SyncLog(
+                    product_id=product.id,
+                    supplier_id=supplier.id,
+                    field_changed="map_price",
+                    old_value=str(supplier_prod.map_price) if supplier_prod.map_price is not None else None,
+                    new_value=str(item.map_price) if item.map_price is not None else None,
+                ))
+                supplier_prod.map_price = item.map_price
             # Keep a weight learned from the freight lookup if this feed has none.
             weight = (supplier_prod.shipping_info or {}).get("weight_lbs")
             supplier_prod.shipping_info = (

@@ -59,6 +59,8 @@ def refresh_flag(db: Session, sp: SupplierProduct, adapter=None, force: bool = F
     if info is None:
         return
     sp.free_freight_eligible = info.get("free_freight_eligible")
+    if "upp_price" in info:
+        sp.upp_price = info.get("upp_price")
     if info.get("weight_lbs"):
         sp.shipping_info = {**(sp.shipping_info or {}), "weight_lbs": info["weight_lbs"]}
     sp.freight_checked_at = now

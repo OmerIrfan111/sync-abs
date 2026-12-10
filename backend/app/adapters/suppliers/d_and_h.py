@@ -14,6 +14,15 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
+
+def _positive_price(value) -> Optional[Decimal]:
+    """A price D&H sends as a number or string; 0, blank or junk means none."""
+    try:
+        price = Decimal(str(value)).quantize(Decimal("0.01"))
+    except (ArithmeticError, ValueError, TypeError):
+        return None
+    return price if price > 0 else None
+
 class DAndHAdapter(SupplierAdapter):
     """
     Dedicated D&H Distributing B2B REST Integration Adapter.
@@ -412,7 +421,8 @@ class DAndHAdapter(SupplierAdapter):
                                     "lead_time_days": 2,
                                     "branch_inventory": branch_inventory,
                                 },
-                                availability_status="ACTIVE" if item.get("itemStatus", "active") == "active" else "DISCONTINUED"
+                                availability_status="ACTIVE" if item.get("itemStatus", "active") == "active" else "DISCONTINUED",
+                                map_price=_positive_price(item.get("minimumAdvertisedPrice")),
                             ))
                             _funnel_accepted += 1
 
@@ -656,6 +666,7 @@ class DAndHAdapter(SupplierAdapter):
         return {
             "free_freight_eligible": data.get("isFreeFreightEligible"),
             "weight_lbs": float(weight) if weight else None,
+            "upp_price": _positive_price(data.get("unilateralPricingPolicy")),
         }
 
     def fetch_inventory(self, skus: Optional[List[str]] = None) -> Dict[str, int]:

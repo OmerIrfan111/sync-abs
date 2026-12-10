@@ -12,6 +12,8 @@ interface Details {
   profit_percent_of_price: number | null;
   break_even_price: number;
   store_fee_not_set: boolean;
+  map_price: number | null;
+  below_map: boolean;
 }
 
 interface Preview {
@@ -24,6 +26,7 @@ interface Preview {
     rule_price: number;
     calculated_price: number;
     raised_to_break_even: boolean;
+    raised_to_map: boolean;
     rule_price_details: Details | null;
     price_details: Details | null;
   };
@@ -45,7 +48,8 @@ function Row({ label, value, strong, minus, note }: { label: React.ReactNode; va
 
 /**
  * Every amount behind a price: supplier cost, shipping, the rule used, the
- * store's fees, your profit and the break-even price.
+ * store's fees, your profit, the break-even price and the manufacturer's
+ * minimum advertised price (MAP) when there is one.
  * price = a typed or current listing price to explain; omit for the rule price.
  */
 export default function PriceBreakdown({
@@ -98,7 +102,9 @@ export default function PriceBreakdown({
       {!usingTyped && (
         <Row
           label="Pricing rule"
-          note={p.rule_text + (p.raised_to_break_even ? `. That gave ${money(p.rule_price)}, below break-even, so it was raised.` : "")}
+          note={p.rule_text + (p.raised_to_map
+            ? `. That gave ${money(p.rule_price)}, below the manufacturer's minimum price (MAP), so it was raised to MAP.`
+            : p.raised_to_break_even ? `. That gave ${money(p.rule_price)}, below break-even, so it was raised.` : "")}
           value={money(d.selling_price)}
         />
       )}
@@ -126,6 +132,12 @@ export default function PriceBreakdown({
       <div className="mt-1.5 text-[#767676]">
         Break-even price on {store}: <span className="font-semibold text-[#1a1a1a]">{money(d.break_even_price)}</span>. No price goes below this.
       </div>
+      {d.map_price != null && (
+        <div className={`mt-1 ${d.below_map ? "font-semibold text-rose-800" : "text-[#767676]"}`}>
+          Manufacturer&apos;s minimum advertised price (MAP): <span className="font-semibold text-[#1a1a1a]">{money(d.map_price)}</span>.
+          {d.below_map ? " This price is below it and will be refused." : " No price goes below this."}
+        </div>
+      )}
     </div>
   );
 }

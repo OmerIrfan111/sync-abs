@@ -23,6 +23,8 @@ class PricingService:
     - profit      = price - store fee - landed cost
     - break-even  = the lowest price with a profit of $0. No price, whether
                     from a rule or typed by staff, is ever below it.
+    - MAP         = the manufacturer's minimum advertised price (D&H sends it,
+                    plus a UPP price per item). No price is ever below it either.
     """
 
     def __init__(self, db: Session, preload: bool = False):
@@ -31,6 +33,7 @@ class PricingService:
         self.db = db
         self._rules: Optional[List[PricingRule]] = None
         self._fees: Dict[int, Tuple[Optional[Decimal], Decimal]] = {}
+        self._maps: Dict[int, Optional[Decimal]] = {}
         if preload:
             from app.models.marketplace_fee_schedule import MarketplaceFeeSchedule
             self._rules = self.db.query(PricingRule).order_by(PricingRule.id.desc()).all()
@@ -126,6 +129,23 @@ class PricingService:
         target = _d(effective_cost) + self.fixed_fee(marketplace_id) + max(_d(profit), ZERO)
         return (target / keep).quantize(CENT, rounding=ROUND_CEILING)
 
+    # ── Manufacturer minimum price (MAP / UPP) ──
+
+    def minimum_advertised_price(self, product_id: Optional[int]) -> Optional[Decimal]:
+        """The highest MAP or UPP any supplier reports for this product, or None.
+        MAP is set by the manufacturer, so it applies whichever supplier we buy from."""
+        if not product_id:
+            return None
+        if product_id not in self._maps:
+            from sqlalchemy import func
+            from app.models.supplier_product import SupplierProduct
+            row = self.db.query(
+                func.max(SupplierProduct.map_price), func.max(SupplierProduct.upp_price)
+            ).filter(SupplierProduct.product_id == product_id).first()
+            values = [_d(v) for v in (row or ()) if v is not None and _d(v) > 0]
+            self._maps[product_id] = max(values) if values else None
+        return self._maps[product_id]
+
     # ── Rule prices ──
 
     def price_breakdown(
@@ -151,7 +171,8 @@ class PricingService:
             "effective_cost": effective_cost, "rule": None, "rule_type": "DEFAULT_15_PERCENT",
             "rule_text": "No pricing rule: 15% above landed cost", "rule_price": ZERO,
             "fee_percentage": self.marketplace_fee(marketplace_id), "fixed_fee": fixed,
-            "break_even": None, "floor_applied": False, "price": ZERO,
+            "break_even": None, "floor_applied": False,
+            "map_price": self.minimum_advertised_price(product_id), "map_applied": False, "price": ZERO,
         }
         if effective_cost <= 0:
             return result
@@ -193,6 +214,12 @@ class PricingService:
             price = break_even
             result["floor_applied"] = True
 
+        # Never below the manufacturer's minimum advertised price.
+        map_price = result["map_price"]
+        if map_price is not None and price < map_price:
+            price = map_price
+            result["map_applied"] = True
+
         result["price"] = price
         return result
 
@@ -216,12 +243,14 @@ class PricingService:
             return None
         return self.calculate_price(best.cost, product.id, marketplace_id, shipping_charge=best.base_shipping_charge)
 
-    def explain(self, price: Decimal, effective_cost: Decimal, marketplace_id: Optional[int]) -> Dict[str, Any]:
+    def explain(self, price: Decimal, effective_cost: Decimal, marketplace_id: Optional[int],
+                product_id: Optional[int] = None) -> Dict[str, Any]:
         """Every amount that makes up a price, for showing to staff."""
         fee_pct = self.marketplace_fee(marketplace_id)
         fixed = self.fixed_fee(marketplace_id)
         pct_amount = (_d(price) * (fee_pct or ZERO) / 100).quantize(CENT, rounding=ROUND_HALF_UP)
         profit = self.profit_at(price, effective_cost, marketplace_id)
+        map_price = self.minimum_advertised_price(product_id)
         return {
             "selling_price": float(price),
             "store_fee_percentage": float(fee_pct) if fee_pct is not None else None,
@@ -231,4 +260,6 @@ class PricingService:
             "profit_percent_of_price": float((profit / _d(price) * 100).quantize(Decimal("0.1"))) if _d(price) > 0 else None,
             "break_even_price": float(self.break_even(effective_cost, fee_pct, fixed)),
             "store_fee_not_set": fee_pct is None,
+            "map_price": float(map_price) if map_price is not None else None,
+            "below_map": map_price is not None and _d(price) < map_price,
         }

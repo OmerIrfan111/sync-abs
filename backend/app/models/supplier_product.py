@@ -27,6 +27,11 @@ class SupplierProduct(Base, TimestampMixin):
     supplier_identity = Column(JSON, nullable=True)
     match_status = Column(String(20), nullable=True)  # None/ok, "conflict", "confirmed"
     match_issue = Column(Text, nullable=True)
+    # Lowest price the manufacturer allows us to advertise (D&H sends it in the
+    # catalog as minimumAdvertisedPrice; 0 there means no MAP). UPP is D&H's
+    # unilateralPricingPolicy price from the item endpoint. None = no limit.
+    map_price = Column(Numeric(10, 2), nullable=True)
+    upp_price = Column(Numeric(10, 2), nullable=True)
 
     product = relationship("Product", back_populates="supplier_products")
     supplier = relationship("Supplier", back_populates="supplier_products")

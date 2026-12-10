@@ -77,18 +77,38 @@ class ListingService:
         """The price a listing should have right now, at today's supplier cost.
         - Your price (MANUAL): keeps the same dollar profit after the store's fee.
         - Rule price: follows the pricing rules.
-        Both are never below break-even. None = no trustworthy cost."""
+        Both are never below break-even or the manufacturer's minimum
+        advertised price (MAP). None = no trustworthy cost."""
         if not best_sp or not best_sp.cost or best_sp.cost <= 0:
             return None
         effective_cost = self._effective_cost(best_sp)
         if listing.price_mode == "MANUAL" and listing.manual_profit is not None:
-            return pricing_service.price_for_profit(effective_cost, listing.manual_profit, listing.marketplace_id)
+            return self._at_least_map(
+                pricing_service.price_for_profit(effective_cost, listing.manual_profit, listing.marketplace_id),
+                product.id, pricing_service)
         return pricing_service.calculate_price(
             cost=best_sp.cost,
             product_id=product.id,
             marketplace_id=listing.marketplace_id,
             shipping_charge=best_sp.base_shipping_charge,
         )
+
+    @staticmethod
+    def _at_least_map(price: Decimal, product_id: int, pricing_service) -> Decimal:
+        map_price = pricing_service.minimum_advertised_price(product_id)
+        return max(price, map_price) if map_price is not None else price
+
+    @staticmethod
+    def _check_map(price: Decimal, product_id: int, pricing_service) -> None:
+        """A typed price below the manufacturer's minimum advertised price is
+        refused: listing below MAP can get the account cut off by the brand."""
+        map_price = pricing_service.minimum_advertised_price(product_id)
+        if map_price is not None and Decimal(str(price)) < map_price:
+            raise ValueError(
+                f"${Decimal(str(price)):.2f} is below the manufacturer's minimum advertised price (MAP) "
+                f"of ${map_price:.2f}. The brand does not allow this item to be listed for less, "
+                f"so the lowest price you can use is ${map_price:.2f}."
+            )
 
     def _check_not_a_loss(self, price: Decimal, effective_cost: Decimal, marketplace: Marketplace, pricing_service) -> None:
         fee = pricing_service.marketplace_fee(marketplace.id)
@@ -113,6 +133,7 @@ class ListingService:
             raise ValueError(f"Listing {listing_id} not found")
         pricing_service = PricingService(self.db)
         best_sp = SupplierSelectionService(self.db).select_best_supplier(listing.product)
+        self._check_map(price, listing.product_id, pricing_service)
         profit = None
         if best_sp and best_sp.cost and best_sp.cost > 0:
             effective_cost = self._effective_cost(best_sp)
@@ -375,6 +396,7 @@ class ListingService:
         price_mode, manual_profit = None, None
         if custom_price is not None:
             price = custom_price
+            self._check_map(price, product.id, pricing_service)
             if supplier_cost > 0:
                 effective_cost = Decimal(str(supplier_cost)) + Decimal(str(shipping_charge or 0))
                 self._check_not_a_loss(price, effective_cost, marketplace, pricing_service)
@@ -383,7 +405,9 @@ class ListingService:
         elif listing and listing.price_mode == "MANUAL" and listing.manual_profit is not None and supplier_cost > 0:
             # Re-publishing (e.g. a new title) without typing a price keeps "your price".
             effective_cost = Decimal(str(supplier_cost)) + Decimal(str(shipping_charge or 0))
-            price = pricing_service.price_for_profit(effective_cost, listing.manual_profit, marketplace.id)
+            price = self._at_least_map(
+                pricing_service.price_for_profit(effective_cost, listing.manual_profit, marketplace.id),
+                product.id, pricing_service)
             price_mode, manual_profit = "MANUAL", listing.manual_profit
         else:
             price = pricing_service.calculate_price(

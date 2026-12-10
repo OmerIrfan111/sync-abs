@@ -45,3 +45,5 @@ class NormalizedProduct(BaseModel):
     stock_status: str = "IN_STOCK"
     shipping_info: Dict[str, Any] = Field(default_factory=dict)
     availability_status: str = "ACTIVE"
+    # Manufacturer minimum advertised price, None when the supplier sends none.
+    map_price: Optional[Decimal] = None
