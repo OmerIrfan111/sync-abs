@@ -537,12 +537,13 @@ def preview_rules_calculation(
     shipping_charge = best_sp.base_shipping_charge if best_sp else None
     effective_cost = supplier_cost + (shipping_charge or Decimal("0.00"))
     resolved_pricing_rule = pricing_service.resolve_rule(product.id, marketplace_id)
-    calculated_price = pricing_service.calculate_price(
+    breakdown = pricing_service.price_breakdown(
         cost=supplier_cost,
         product_id=product.id,
         marketplace_id=marketplace_id,
         shipping_charge=shipping_charge
     )
+    calculated_price = breakdown["price"]
 
     return {
         "product_id": product.id,
@@ -566,5 +567,8 @@ def preview_rules_calculation(
             "percentage": float(resolved_pricing_rule.percentage) if resolved_pricing_rule else 15.0,
             "marketplace_fee": float(resolved_pricing_rule.marketplace_fee) if resolved_pricing_rule else 0.0,
             "desired_margin": float(resolved_pricing_rule.desired_margin) if resolved_pricing_rule else 0.0,
+            "store_fee_percentage": float(breakdown["fee_percentage"]) if breakdown["fee_percentage"] is not None else None,
+            "break_even_price": float(breakdown["break_even"]) if breakdown["break_even"] is not None else None,
+            "raised_to_break_even": breakdown["floor_applied"],
         }
     }

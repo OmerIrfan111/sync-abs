@@ -68,7 +68,7 @@ export default function CatalogPage() {
   const [marketplaces, setMarketplaces] = useState<any[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<number>(1);
   const [existingListingsMap, setExistingListingsMap] = useState<
-    Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number }[]>
+    Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string }[]>
   >({});
   const [drawerCustomPrice, setDrawerCustomPrice] = useState<string>("");
   const [drawerCustomTitle, setDrawerCustomTitle] = useState<string>("");
@@ -90,17 +90,56 @@ export default function CatalogPage() {
   const [savingImage, setSavingImage] = useState(false);
   const [imageSaveSuccess, setImageSaveSuccess] = useState<string | null>(null);
 
-  const randomizeDrawerPrice = (cost: number) => {
-    const mult = 1 + (Math.floor(Math.random() * 25) + 10) / 100;
-    const p = Math.floor(cost * mult) + 0.99;
-    setDrawerCustomPrice(p.toFixed(2));
-  };
+  // The price your pricing rules give for the open product on the chosen
+  // store (store-specific rule, store fee and break-even floor included).
+  const [rulePrice, setRulePrice] = useState<{
+    price: number;
+    cost: number;
+    shipping: number;
+    supplier: string | null;
+    raised: boolean;
+    fee: number | null;
+  } | null>(null);
+  const [rulePriceLoading, setRulePriceLoading] = useState(false);
+
+  useEffect(() => {
+    if (!selectedProduct || !selectedChannelId) {
+      setRulePrice(null);
+      return;
+    }
+    let cancelled = false;
+    setRulePriceLoading(true);
+    fetchApi<any>(`/rules/preview/${selectedProduct.id}?marketplace_id=${selectedChannelId}`)
+      .then((res) => {
+        if (cancelled) return;
+        const p = res.pricing || {};
+        setRulePrice({
+          price: Number(p.calculated_price || 0),
+          cost: Number(p.supplier_cost || 0),
+          shipping: Number(p.base_shipping_charge || 0),
+          supplier: res.selected_supplier?.supplier_name || null,
+          raised: Boolean(p.raised_to_break_even),
+          fee: p.store_fee_percentage ?? null,
+        });
+      })
+      .catch(() => { if (!cancelled) setRulePrice(null); })
+      .finally(() => { if (!cancelled) setRulePriceLoading(false); });
+    return () => { cancelled = true; };
+  }, [selectedProduct?.id, selectedChannelId]);
 
   const loadListingsMap = async () => {
     try {
-      const res = await fetchApi<{ items: Listing[] }>("/listings?page=1&page_size=100");
-      const map: Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number }[]> = {};
-      res.items.forEach((l) => {
+      // Every page: with more than 100 listings the drawer used to think the
+      // rest were not listed yet.
+      const first = await fetchApi<{ items: Listing[]; total_pages?: number }>("/listings?page=1&page_size=100");
+      const rest = await Promise.all(
+        Array.from({ length: Math.max(0, (first.total_pages || 1) - 1) }, (_, i) =>
+          fetchApi<{ items: Listing[] }>(`/listings?page=${i + 2}&page_size=100`)
+        )
+      );
+      const items = [first, ...rest].flatMap((r) => r.items);
+      const map: Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string }[]> = {};
+      items.forEach((l) => {
         if (!map[l.product_id]) map[l.product_id] = [];
         map[l.product_id].push({
           id: l.id,
@@ -108,6 +147,7 @@ export default function CatalogPage() {
           marketplace_name: l.marketplace_name || "Store",
           status: l.status,
           selling_price: Number(l.selling_price || 0),
+          price_mode: l.price_mode,
         });
       });
       setExistingListingsMap(map);
@@ -218,7 +258,7 @@ export default function CatalogPage() {
           : `Successfully listed "${customTitle || product.title}" on ${channelName}${priceText}!`
       );
       setTimeout(() => setPublishSuccess(null), 5000);
-      setSelectedProduct(null);
+      closeDrawer();
       await loadListingsMap();
     } catch (err: any) {
       setPublishError(err.message || "Action failed. Please try again.");
@@ -249,13 +289,8 @@ export default function CatalogPage() {
     const targetId = unlisted.length > 0 ? unlisted[0].id : (currentMarketplaces[0]?.id ?? currentChannelId);
     setSelectedChannelId(targetId);
 
-    const existing = live.find((l) => l.marketplace_id === targetId);
-    if (existing && existing.selling_price > 0) {
-      setDrawerCustomPrice(existing.selling_price.toFixed(2));
-    } else {
-      const cost = Number(product.lowest_cost || 0);
-      setDrawerCustomPrice((cost * 1.15).toFixed(2));
-    }
+    // Empty = use the price from your pricing rules (shown as the placeholder).
+    setDrawerCustomPrice("");
 
     const realWeight = product.supplier_products
       ?.map((sp) => sp.shipping_info?.weight_lbs)
@@ -300,6 +335,17 @@ export default function CatalogPage() {
   };
 
   const latestLoad = useRef(0);
+  // Set when the drawer was opened from another page (Your Online Stores):
+  // closing it takes the user back there instead of leaving them here.
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  function closeDrawer() {
+    setSelectedProduct(null);
+    if (returnTo) {
+      const target = returnTo;
+      setReturnTo(null);
+      router.push(target);
+    }
+  }
 
   const loadProducts = async () => {
     const mine = ++latestLoad.current;
@@ -367,6 +413,7 @@ export default function CatalogPage() {
   useEffect(() => {
     const openProductId = searchParams.get("openProduct");
     if (!openProductId || marketplaces.length === 0) return;
+    if (searchParams.get("from") === "listings") setReturnTo("/listings");
 
     fetchApi<Product>(`/products/${openProductId}`)
       .then((product) => {
@@ -596,7 +643,9 @@ export default function CatalogPage() {
               ) : (
                 products.map((product) => {
                   const cost = Number(product.lowest_cost || 0);
-                  const suggestedPrice = (cost * 1.15).toFixed(2);
+                  // Worked out by the server from your pricing rules, the supplier it
+                  // would buy from, and that supplier's shipping.
+                  const suggestedPrice = product.suggested_price != null ? Number(product.suggested_price).toFixed(2) : null;
                   const isExcluded = !product.is_enabled;
 
                   return (
@@ -670,9 +719,9 @@ export default function CatalogPage() {
                       {/* Suggested Selling Price */}
                       <td className="px-4 py-3.5">
                         <div className="font-bold text-[#A8560A] text-sm">
-                          {cost > 0 ? `$${suggestedPrice}` : "-"}
+                          {suggestedPrice ? `$${suggestedPrice}` : "-"}
                         </div>
-                        <div className="text-[11px] text-[#767676]">With 15% profit markup</div>
+                        <div className="text-[11px] text-[#767676]">From your pricing rules</div>
                       </td>
 
                       {/* Stock Available */}
@@ -828,7 +877,7 @@ export default function CatalogPage() {
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
           <div className="relative bg-[#FAFAF8] border border-gray-200 rounded-lg max-w-3xl w-full max-h-[92vh] overflow-y-auto shadow-2xl">
             <button
-              onClick={() => setSelectedProduct(null)}
+              onClick={closeDrawer}
               className="absolute top-4 right-4 z-10 p-1.5 rounded-full bg-white/90 text-[#767676] hover:text-[#0a0a0a] hover:bg-white transition-colors"
             >
               <X className="h-5 w-5" />
@@ -1069,15 +1118,36 @@ export default function CatalogPage() {
                 </span>
                 <h3 className="text-lg font-bold text-[#0a0a0a] mt-1 leading-snug">{selectedProduct.title}</h3>
 
-                <div className="flex items-baseline gap-2 mt-3">
-                  <span className="text-2xl font-bold text-[#0a0a0a]">
-                    ${selectedProduct.lowest_cost ? (Number(selectedProduct.lowest_cost) * 1.15).toFixed(2) : "0.00"}
-                  </span>
-                  <span className="text-xs text-[#767676]">suggested selling price</span>
-                </div>
-                <div className="text-xs text-[#767676] mt-0.5">
-                  Your cost: ${selectedProduct.lowest_cost ? Number(selectedProduct.lowest_cost).toFixed(2) : "0.00"}
-                </div>
+                {(() => {
+                  const storeName = marketplaces.find((m) => m.id === selectedChannelId)?.name || "this store";
+                  const price = rulePrice?.price || Number(selectedProduct.suggested_price || 0);
+                  return (
+                    <>
+                      <div className="flex items-baseline gap-2 mt-3">
+                        <span className="text-2xl font-bold text-[#0a0a0a]">
+                          {rulePriceLoading && !rulePrice ? "..." : price > 0 ? `$${price.toFixed(2)}` : "-"}
+                        </span>
+                        <span className="text-xs text-[#767676]">price on {storeName} from your pricing rules</span>
+                      </div>
+                      {rulePrice ? (
+                        <div className="text-xs text-[#767676] mt-0.5">
+                          Your cost: ${rulePrice.cost.toFixed(2)}
+                          {rulePrice.shipping > 0 && <> + ${rulePrice.shipping.toFixed(2)} shipping</>}
+                          {rulePrice.supplier && <> from {rulePrice.supplier}</>}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-[#767676] mt-0.5">
+                          Your cost: ${selectedProduct.lowest_cost ? Number(selectedProduct.lowest_cost).toFixed(2) : "0.00"}
+                        </div>
+                      )}
+                      {rulePrice?.raised && (
+                        <div className="text-xs text-amber-800 mt-1">
+                          Raised to break even: your rule gave less than your cost{rulePrice.fee != null ? <> plus {storeName}&apos;s {rulePrice.fee}% fee</> : ""}.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <span className={`inline-flex items-center gap-1.5 mt-3 self-start px-2.5 py-1 rounded-md text-xs font-medium ${
                   selectedProduct.total_stock > 0
@@ -1249,7 +1319,8 @@ export default function CatalogPage() {
                   handlePublishToChannel(
                     selectedProduct,
                     selectedChannelId,
-                    drawerCustomPrice ? Number(drawerCustomPrice) : Number((Number(selectedProduct.lowest_cost || 0) * 1.15).toFixed(2)),
+                    // Nothing typed: the server prices it by your rules.
+                    drawerCustomPrice ? Number(drawerCustomPrice) : undefined,
                     drawerCustomTitle,
                     drawerCustomDescription,
                     selectedImageUrl || undefined,
@@ -1267,13 +1338,7 @@ export default function CatalogPage() {
                           onChange={(e) => {
                             const mId = Number(e.target.value);
                             setSelectedChannelId(mId);
-                            const existing = liveList.find((l) => l.marketplace_id === mId);
-                            if (existing && existing.selling_price > 0) {
-                              setDrawerCustomPrice(existing.selling_price.toFixed(2));
-                            } else {
-                              const cost = Number(selectedProduct.lowest_cost || 0);
-                              setDrawerCustomPrice((cost * 1.15).toFixed(2));
-                            }
+                            setDrawerCustomPrice("");
                           }}
                           className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-xs text-[#0a0a0a] font-medium focus:outline-none"
                         >
@@ -1291,33 +1356,35 @@ export default function CatalogPage() {
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-xs text-[#1a1a1a] font-semibold block">Selling Price ($):</label>
-                          <div className="flex items-center gap-1.5">
+                          {drawerCustomPrice && (
                             <button
                               type="button"
-                              onClick={() => randomizeDrawerPrice(Number(selectedProduct.lowest_cost || 50))}
-                              className="text-[10px] text-[#A8560A] font-medium bg-[#D9720F]/10 px-1.5 py-0.5 rounded border border-[#D9720F]/20 flex items-center gap-0.5"
-                            >
-                              <Sparkles className="h-2.5 w-2.5" />
-                              <span>Random</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDrawerCustomPrice((Number(selectedProduct.lowest_cost || 0) * 1.15).toFixed(2))}
+                              onClick={() => setDrawerCustomPrice("")}
                               className="text-[10px] text-gray-500 underline font-medium"
                             >
-                              Reset
+                              Use rule price
                             </button>
-                          </div>
+                          )}
                         </div>
                         <div className="relative">
                           <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#767676] font-medium text-xs">$</span>
                           <input
-                            type="number" step="0.01"
-                            value={drawerCustomPrice || (Number(selectedProduct.lowest_cost || 0) * 1.15).toFixed(2)}
+                            type="number" step="0.01" min="0.01"
+                            value={drawerCustomPrice}
+                            placeholder={rulePrice?.price ? rulePrice.price.toFixed(2) : "Rule price"}
                             onChange={(e) => setDrawerCustomPrice(e.target.value)}
-                            className="w-full pl-6 pr-2 py-1.5 bg-white border border-gray-300 rounded-lg text-xs font-semibold text-[#0a0a0a] focus:outline-none focus:border-[#0a0a0a]"
+                            className="w-full pl-6 pr-2 py-1.5 bg-white border border-gray-300 rounded-lg text-xs font-semibold text-[#0a0a0a] placeholder:text-[#767676] focus:outline-none focus:border-[#0a0a0a]"
                           />
                         </div>
+                        {(() => {
+                          const current = liveList.find((l) => l.marketplace_id === selectedChannelId);
+                          return (
+                            <p className="text-[11px] text-[#767676] mt-1 leading-snug">
+                              {current ? `Listed now at $${current.selling_price.toFixed(2)}${current.price_mode === "MANUAL" ? " (your price)" : ""}. ` : ""}
+                              Leave empty to use your pricing rules. A price you type stays: when the supplier&apos;s cost changes it moves by the same amount so your profit stays the same, and it never goes below break-even.
+                            </p>
+                          );
+                        })()}
                       </div>
                     </div>
 
@@ -1444,7 +1511,7 @@ export default function CatalogPage() {
 
                     <div className="flex items-center justify-end gap-2.5">
                       <button
-                        onClick={() => setSelectedProduct(null)}
+                        onClick={closeDrawer}
                         className="px-4 py-2 text-xs font-medium text-[#767676] hover:text-[#0a0a0a]"
                       >
                         Cancel

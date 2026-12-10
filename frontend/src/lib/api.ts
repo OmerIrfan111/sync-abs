@@ -80,6 +80,8 @@ export interface Listing {
   external_listing_id?: string;
   status: string;
   selling_price: number;
+  price_mode?: "RULE" | "MANUAL";
+  manual_profit?: number | null;
   listed_qty: number;
   last_updated_at?: string;
   created_at: string;
@@ -102,6 +104,7 @@ export interface Product {
   total_stock: number;
   is_unlimited_stock?: boolean;
   lowest_cost?: number;
+  suggested_price?: number | null;
   supplier_products: {
     id: number;
     supplier_id: number;

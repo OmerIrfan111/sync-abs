@@ -90,9 +90,21 @@ export default function ListingsPage() {
 
   const [pendingRelist, setPendingRelist] = useState<{ check: PublishCheck; listing: Listing } | null>(null);
 
+  const handleUseRulePrice = async (listing: Listing) => {
+    try {
+      const res = await fetchApi<{ selling_price: number }>(`/listings/${listing.id}/use-rule-price`, { method: "POST" });
+      setFeedback(`Now priced by your pricing rules: $${Number(res.selling_price).toFixed(2)}.`);
+      setTimeout(() => setFeedback(null), 3500);
+      await loadListings();
+    } catch (err: any) {
+      setFeedbackError("Could not switch to the rule price: " + err.message);
+    }
+  };
+
   const handleToggleHide = async (listing: Listing, warningAccepted?: boolean) => {
     const shouldHide = listing.status === "ACTIVE";
     const actionEndpoint = shouldHide ? `/listings/${listing.id}/withdraw` : `/listings/${listing.id}/reactivate`;
+
     try {
       if (!shouldHide && !warningAccepted) {
         const check = await checkBeforePublish(listing.product_id);
@@ -278,7 +290,7 @@ export default function ListingsPage() {
                       <td className="px-6 py-3.5 font-medium text-[#0a0a0a]">
                         <button
                           type="button"
-                          onClick={() => router.push(`/catalog?openProduct=${listing.product_id}`)}
+                          onClick={() => router.push(`/catalog?openProduct=${listing.product_id}&from=listings`)}
                           className="max-w-md text-left group"
                           title="Opens the same product details view used everywhere in the app"
                         >
@@ -303,7 +315,25 @@ export default function ListingsPage() {
                         <div className="font-bold text-[#0a0a0a] text-sm">
                           ${Number(listing.selling_price).toFixed(2)}
                         </div>
-                        <span className="text-[11px] text-[#767676]">Price customers pay</span>
+                        {listing.price_mode === "MANUAL" ? (
+                          <div className="text-[11px] text-[#767676] space-y-0.5">
+                            <span className="inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#D9720F]/10 text-[#A8560A] border border-[#D9720F]/20">
+                              Your price
+                            </span>
+                            <div>
+                              Keeps ${Number(listing.manual_profit || 0).toFixed(2)} profit as cost changes.{" "}
+                              <button
+                                type="button"
+                                onClick={() => handleUseRulePrice(listing)}
+                                className="underline font-medium text-[#1a1a1a] hover:text-[#A8560A]"
+                              >
+                                Use rule price
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[#767676]">From your pricing rules</span>
+                        )}
                       </td>
 
                       {/* Stock Shown to Buyers */}
@@ -363,7 +393,7 @@ export default function ListingsPage() {
                           )}
 
                           <button
-                            onClick={() => router.push(`/catalog?openProduct=${listing.product_id}`)}
+                            onClick={() => router.push(`/catalog?openProduct=${listing.product_id}&from=listings`)}
                             className="px-3 py-1.5 rounded-lg bg-white hover:bg-gray-50 text-[#0a0a0a] font-medium text-xs transition-colors inline-flex items-center gap-1.5 border border-gray-300"
                             title="Opens the same product details view used everywhere in the app"
                           >

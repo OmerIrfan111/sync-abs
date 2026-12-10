@@ -224,6 +224,13 @@ Live-verified, not assumed: **none of the distributors' transactional APIs retur
 - Publishing shows a freight warning first ("List it anyway"); only unusable supplier data blocks it.
 - Failed screen loads raise a banner (`LoadError`). Creating suppliers, changing their credentials and deleting products are admin only.
 
+### Pricing and alerts (2026-12-10)
+- The Products page used a hard-coded 15% markup (and a "Random" price button) that ignored the Rules page. Prices now come only from `PricingService`: `suggested_price` on product responses, and `/rules/preview/{id}?marketplace_id=` per store in the drawer. The drawer sends `custom_price` only if staff typed one.
+- Safety floor: for a store with a fee schedule, a rule never prices below break-even (`(cost + shipping) / (1 - fee)`). FEE_MARGIN rules with no fee use the store's fee schedule. There is still no MAP handling (D&H sends `minimumAdvertisedPrice`, not stored).
+- Typed prices stick (migration 018: `Listing.price_mode="MANUAL"` + `manual_profit`, the dollar profit after the store fee). Every sync (`ListingService.target_price`) reprices a MANUAL listing to keep that profit at the current cost; rule listings follow the rules. Both never go below break-even (cost + shipping, plus store fee when known); a typed price below break-even is refused. "Use rule price" on Your Online Stores (`POST /listings/{id}/use-rule-price`) switches back.
+- Supplier sync failures are one plain-language alert per supplier (`describe_sync_failure`), not the raw response; D&H puts a new debugId in every 500.
+- Product photos: no distributor order API returns images (D&H re-checked 2026-12-10: catalog and item endpoints). ~26k products wait on a Full Icecat key (`requires_full_icecat`).
+
 ### Walmart matchability gate now fails closed (2026-10-09)
 `ListingService.publish_product_to_marketplace()`'s Walmart matchability pre-check used to fail OPEN in two real cases: a product with no UPC/EAN skipped the check entirely (the old `and (product.upc or product.ean)` condition), and a live-check failure (network blip, Walmart API error) was caught, logged as a warning, and let the publish proceed "anyway". Both let an unverified/unmatchable product reach a real `MP_ITEM_MATCH` submission. Fixed to fail closed in every case — no UPC, or the check itself erroring, both now block the publish with a clear `ValueError` instead of assuming it's fine. See `test_walmart_publish_guards.py`.
 

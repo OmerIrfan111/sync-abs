@@ -64,6 +64,9 @@ class ProductResponse(ProductBase):
     total_stock: Optional[int] = 0
     is_unlimited_stock: bool = False
     lowest_cost: Optional[Decimal] = None
+    # Price per the pricing rules (general rule, before any store-specific rule
+    # or store fee): the supplier the app would buy from, plus its shipping.
+    suggested_price: Optional[Decimal] = None
     model_config = ConfigDict(from_attributes=True)
 
 class PaginatedProductsResponse(BaseModel):

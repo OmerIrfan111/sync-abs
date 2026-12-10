@@ -14,6 +14,11 @@ class Listing(Base, TimestampMixin):
     selling_price = Column(Numeric(10, 2), nullable=False)
     listed_qty = Column(Integer, default=0, nullable=False)
     handling_days = Column(Integer, nullable=True)  # overrides the marketplace default
+    # "MANUAL" = staff typed this price: it keeps their profit (after the store
+    # fee) as the supplier cost moves, never below break-even. Anything else
+    # (NULL/"RULE") = priced by the pricing rules.
+    price_mode = Column(String(10), nullable=True)
+    manual_profit = Column(Numeric(10, 2), nullable=True)
     last_updated_at = Column(DateTime, nullable=True)
 
     product = relationship("Product", back_populates="listings")

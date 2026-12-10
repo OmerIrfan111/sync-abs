@@ -38,6 +38,8 @@ class ListingResponse(BaseModel):
     external_listing_id: Optional[str] = None
     status: str
     selling_price: Decimal
+    price_mode: str = "RULE"  # "MANUAL" = a price staff typed, kept at the same profit
+    manual_profit: Optional[Decimal] = None
     listed_qty: int
     handling_days: Optional[int] = None
     last_updated_at: Optional[datetime] = None

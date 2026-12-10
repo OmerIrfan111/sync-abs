@@ -163,21 +163,25 @@ class DAndHAdapter(SupplierAdapter):
         req = urllib.request.Request(url, headers=self._get_headers(), method="GET")
 
         ctx = ssl.create_default_context()
-        try:
-            with urllib.request.urlopen(req, context=ctx, timeout=35) as resp:
-                if resp.status in (200, 204):
-                    logger.info(
-                        f"D&H {self.environment} catalog connection test passed "
-                        f"(base_url={self.base_url}, account={self.account_number})."
-                    )
-                    return True
-        except urllib.error.HTTPError as err:
-            err_body = err.read().decode("utf-8", errors="replace")
-            logger.error(f"D&H catalog test failed [HTTP {err.code}]: {err_body}")
-            raise ValueError(f"D&H API Error (HTTP {err.code}): {err_body}")
-        except Exception as exc:
-            logger.error(f"D&H connection error: {exc}")
-            raise ValueError(f"D&H Connection Error: {str(exc)}")
+        for attempt in (1, 2):
+            try:
+                with urllib.request.urlopen(req, context=ctx, timeout=35) as resp:
+                    if resp.status in (200, 204):
+                        logger.info(
+                            f"D&H {self.environment} catalog connection test passed "
+                            f"(base_url={self.base_url}, account={self.account_number})."
+                        )
+                        return True
+            except urllib.error.HTTPError as err:
+                err_body = err.read().decode("utf-8", errors="replace")
+                logger.error(f"D&H catalog test failed [HTTP {err.code}] (attempt {attempt}): {err_body[:500]}")
+                if err.code >= 500 and attempt == 1:
+                    time.sleep(5)  # D&H's own database times out now and then; one quick retry
+                    continue
+                raise ValueError(f"D&H API Error (HTTP {err.code}): {err_body}")
+            except Exception as exc:
+                logger.error(f"D&H connection error: {exc}")
+                raise ValueError(f"D&H Connection Error: {str(exc)}")
 
         return True
 

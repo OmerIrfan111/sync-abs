@@ -27,7 +27,6 @@ def actionable_alerts(db: Session):
         ErrorLog.error_type == "SUPPLIER_CONNECTION_ERROR",
         newer.error_type == ErrorLog.error_type,
         newer.supplier_id == ErrorLog.supplier_id,
-        newer.message == ErrorLog.message,
         newer.status != "RESOLVED",
         newer.id > ErrorLog.id,
     ))

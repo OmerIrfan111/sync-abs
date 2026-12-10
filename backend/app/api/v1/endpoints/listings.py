@@ -52,6 +52,8 @@ def list_listings(
             external_listing_id=l.external_listing_id,
             status=l.status,
             selling_price=l.selling_price,
+            price_mode="MANUAL" if l.price_mode == "MANUAL" else "RULE",
+            manual_profit=l.manual_profit,
             listed_qty=l.listed_qty,
             handling_days=l.handling_days,
             last_updated_at=l.last_updated_at,
@@ -129,6 +131,8 @@ def get_listing(listing_id: int, db: Session = Depends(get_db)):
         external_listing_id=l.external_listing_id,
         status=l.status,
         selling_price=l.selling_price,
+        price_mode="MANUAL" if l.price_mode == "MANUAL" else "RULE",
+        manual_profit=l.manual_profit,
         listed_qty=l.listed_qty,
         handling_days=l.handling_days,
         last_updated_at=l.last_updated_at,
@@ -161,6 +165,8 @@ def publish_listing(payload: ListingPublishRequest, db: Session = Depends(get_db
             external_listing_id=listing.external_listing_id,
             status=listing.status,
             selling_price=listing.selling_price,
+            price_mode="MANUAL" if listing.price_mode == "MANUAL" else "RULE",
+            manual_profit=listing.manual_profit,
             listed_qty=listing.listed_qty,
             handling_days=listing.handling_days,
             last_updated_at=listing.last_updated_at,
@@ -178,9 +184,11 @@ def update_listing(listing_id: int, payload: ListingUpdate, db: Session = Depend
         raise HTTPException(status_code=404, detail="Listing not found")
 
     try:
+        if payload.selling_price is not None:
+            # A typed price: kept at the same profit from now on (never a loss).
+            service.set_manual_price(listing_id, payload.selling_price)
         updated = service.update_listing_on_marketplace(
             listing_id=listing_id,
-            new_price=payload.selling_price,
             new_qty=payload.listed_qty,
             new_status=payload.status
         )
@@ -194,6 +202,8 @@ def update_listing(listing_id: int, payload: ListingUpdate, db: Session = Depend
             external_listing_id=updated.external_listing_id,
             status=updated.status,
             selling_price=updated.selling_price,
+            price_mode="MANUAL" if updated.price_mode == "MANUAL" else "RULE",
+            manual_profit=updated.manual_profit,
             listed_qty=updated.listed_qty,
             handling_days=updated.handling_days,
             last_updated_at=updated.last_updated_at,
@@ -218,6 +228,8 @@ def reactivate_listing(listing_id: int, db: Session = Depends(get_db)):
             external_listing_id=reactivated.external_listing_id,
             status=reactivated.status,
             selling_price=reactivated.selling_price,
+            price_mode="MANUAL" if reactivated.price_mode == "MANUAL" else "RULE",
+            manual_profit=reactivated.manual_profit,
             listed_qty=reactivated.listed_qty,
             handling_days=reactivated.handling_days,
             last_updated_at=reactivated.last_updated_at,
@@ -253,6 +265,8 @@ def sync_listing(listing_id: int, db: Session = Depends(get_db)):
             external_listing_id=updated.external_listing_id,
             status=updated.status,
             selling_price=updated.selling_price,
+            price_mode="MANUAL" if updated.price_mode == "MANUAL" else "RULE",
+            manual_profit=updated.manual_profit,
             listed_qty=updated.listed_qty,
             handling_days=updated.handling_days,
             last_updated_at=updated.last_updated_at,
@@ -277,6 +291,8 @@ def withdraw_listing(listing_id: int, db: Session = Depends(get_db)):
             external_listing_id=withdrawn.external_listing_id,
             status=withdrawn.status,
             selling_price=withdrawn.selling_price,
+            price_mode="MANUAL" if withdrawn.price_mode == "MANUAL" else "RULE",
+            manual_profit=withdrawn.manual_profit,
             listed_qty=withdrawn.listed_qty,
             handling_days=withdrawn.handling_days,
             last_updated_at=withdrawn.last_updated_at,
@@ -333,3 +349,15 @@ def reconcile_store_listings(marketplace_id: int, db: Session = Depends(get_db))
 
     return {"success": True, "synced_count": synced_count, "message": f"Successfully synced {synced_count} listings from {marketplace.name}"}
 
+
+
+@router.post("/{listing_id}/use-rule-price")
+def use_rule_price(listing_id: int, db: Session = Depends(get_db)):
+    """Stop using a typed price: the listing follows the pricing rules again."""
+    try:
+        listing = ListingService(db).use_rule_price(listing_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"success": True, "selling_price": float(listing.selling_price), "price_mode": "RULE"}

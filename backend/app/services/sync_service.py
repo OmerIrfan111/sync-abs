@@ -266,24 +266,27 @@ class SyncService:
             }
 
         except Exception as exc:
-            # A supplier that is down fails every retry the same way; record that
-            # as ONE alert that counts up, not a new alert per attempt.
+            # A supplier that is down fails every retry; keep ONE plain-language
+            # alert per supplier that counts up. Matching on the raw text made a
+            # new alert every time, because D&H puts a fresh id in each error.
             if not self.db.is_active:  # a failed flush leaves the session unusable until rolled back
                 self.db.rollback()
+            from app.services.order_checks import describe_sync_failure
+            message = describe_sync_failure(exc, supplier.name)
             existing = self.db.query(ErrorLog).filter(
                 ErrorLog.error_type == "SUPPLIER_CONNECTION_ERROR",
                 ErrorLog.supplier_id == supplier.id,
-                ErrorLog.message == str(exc),
                 ErrorLog.status != "RESOLVED",
             ).order_by(ErrorLog.id.desc()).first()
             if existing:
                 existing.retry_count = (existing.retry_count or 0) + 1
+                existing.message = message
                 existing.created_at = datetime.now(timezone.utc)
             else:
                 self.db.add(ErrorLog(
                     error_type="SUPPLIER_CONNECTION_ERROR",
                     supplier_id=supplier.id,
-                    message=str(exc),
+                    message=message,
                     retry_count=0,
                     status="FAILED"
                 ))

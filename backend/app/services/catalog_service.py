@@ -620,6 +620,8 @@ class CatalogService:
         products = query.order_by(desc(Product.updated_at)).offset(skip).limit(limit).all()
 
         results = []
+        from app.services.pricing_service import PricingService
+        pricing = PricingService(self.db, preload=True)
         for p in products:
             sp_infos = []
             total_stock = 0
@@ -674,13 +676,16 @@ class CatalogService:
                 supplier_products=sp_infos,
                 total_stock=total_stock,
                 is_unlimited_stock=has_unlimited,
-                lowest_cost=effective_lowest_cost
+                lowest_cost=effective_lowest_cost,
+                suggested_price=pricing.suggest_for_product(p),
             ))
 
         return results, total
 
     def get_product_by_id(self, product_id: int) -> Optional[ProductResponse]:
         p = self.db.query(Product).filter(Product.id == product_id).first()
+        from app.services.pricing_service import PricingService
+        pricing = PricingService(self.db)
         if not p:
             return None
 
@@ -733,5 +738,6 @@ class CatalogService:
             supplier_products=sp_infos,
             total_stock=total_stock,
             is_unlimited_stock=has_unlimited,
-            lowest_cost=effective_lowest_cost
+            lowest_cost=effective_lowest_cost,
+            suggested_price=pricing.suggest_for_product(p),
         )

@@ -68,6 +68,76 @@ class ListingService:
     def __init__(self, db: Session):
         self.db = db
 
+    @staticmethod
+    def _effective_cost(best_sp) -> Decimal:
+        shipping = best_sp.base_shipping_charge if best_sp.base_shipping_charge is not None else Decimal("0")
+        return Decimal(str(best_sp.cost)) + Decimal(str(shipping))
+
+    def target_price(self, listing: Listing, product: Product, best_sp, pricing_service) -> Optional[Decimal]:
+        """The price a listing should have right now, at today's supplier cost.
+        - Your price (MANUAL): keeps the same dollar profit after the store's fee.
+        - Rule price: follows the pricing rules.
+        Both are never below break-even. None = no trustworthy cost."""
+        if not best_sp or not best_sp.cost or best_sp.cost <= 0:
+            return None
+        effective_cost = self._effective_cost(best_sp)
+        if listing.price_mode == "MANUAL" and listing.manual_profit is not None:
+            return pricing_service.price_for_profit(effective_cost, listing.manual_profit, listing.marketplace_id)
+        return pricing_service.calculate_price(
+            cost=best_sp.cost,
+            product_id=product.id,
+            marketplace_id=listing.marketplace_id,
+            shipping_charge=best_sp.base_shipping_charge,
+        )
+
+    def _check_not_a_loss(self, price: Decimal, effective_cost: Decimal, marketplace: Marketplace, pricing_service) -> None:
+        break_even = pricing_service.break_even(effective_cost, pricing_service.marketplace_fee(marketplace.id))
+        if Decimal(str(price)) < break_even:
+            fee = pricing_service.marketplace_fee(marketplace.id)
+            fee_text = f" and {marketplace.name}'s {fee}% fee" if fee is not None else ""
+            raise ValueError(
+                f"${Decimal(str(price)):.2f} would lose money: your cost is ${effective_cost:.2f} with shipping{fee_text}. "
+                f"The lowest price that does not lose money is ${break_even:.2f}."
+            )
+
+    def set_manual_price(self, listing_id: int, price: Decimal) -> Listing:
+        """Staff typed a price for a listing: send it to the store and keep that
+        profit from now on as the supplier cost changes."""
+        from app.services.pricing_service import PricingService
+        from app.services.supplier_selection_service import SupplierSelectionService
+        listing = self.db.query(Listing).filter(Listing.id == listing_id).first()
+        if not listing:
+            raise ValueError(f"Listing {listing_id} not found")
+        pricing_service = PricingService(self.db)
+        best_sp = SupplierSelectionService(self.db).select_best_supplier(listing.product)
+        profit = None
+        if best_sp and best_sp.cost and best_sp.cost > 0:
+            effective_cost = self._effective_cost(best_sp)
+            self._check_not_a_loss(price, effective_cost, listing.marketplace, pricing_service)
+            profit = pricing_service.profit_at(price, effective_cost, listing.marketplace_id)
+        updated = self.update_listing_on_marketplace(listing_id, new_price=Decimal(str(price)))
+        updated.price_mode = "MANUAL" if profit is not None else None
+        updated.manual_profit = profit
+        self.db.commit()
+        self.db.refresh(updated)
+        return updated
+
+    def use_rule_price(self, listing_id: int) -> Listing:
+        """Back to automatic pricing: reprice by the rules right away."""
+        from app.services.pricing_service import PricingService
+        from app.services.supplier_selection_service import SupplierSelectionService
+        listing = self.db.query(Listing).filter(Listing.id == listing_id).first()
+        if not listing:
+            raise ValueError(f"Listing {listing_id} not found")
+        listing.price_mode = None
+        listing.manual_profit = None
+        self.db.commit()
+        best_sp = SupplierSelectionService(self.db).select_best_supplier(listing.product)
+        price = self.target_price(listing, listing.product, best_sp, PricingService(self.db))
+        if price is None:
+            return listing
+        return self.update_listing_on_marketplace(listing_id, new_price=price)
+
     def get_adapter_for_marketplace(self, marketplace: Marketplace):
         credentials = {}
         if marketplace.credentials_encrypted:
@@ -297,8 +367,21 @@ class ListingService:
             )
 
         # Calculate price using PricingEngine (Spec Section 16) including base shipping charge
+        # A typed price ("your price") keeps its profit as the cost changes;
+        # with no typed price the listing follows the pricing rules.
+        price_mode, manual_profit = None, None
         if custom_price is not None:
             price = custom_price
+            if supplier_cost > 0:
+                effective_cost = Decimal(str(supplier_cost)) + Decimal(str(shipping_charge or 0))
+                self._check_not_a_loss(price, effective_cost, marketplace, pricing_service)
+                price_mode = "MANUAL"
+                manual_profit = pricing_service.profit_at(price, effective_cost, marketplace.id)
+        elif listing and listing.price_mode == "MANUAL" and listing.manual_profit is not None and supplier_cost > 0:
+            # Re-publishing (e.g. a new title) without typing a price keeps "your price".
+            effective_cost = Decimal(str(supplier_cost)) + Decimal(str(shipping_charge or 0))
+            price = pricing_service.price_for_profit(effective_cost, listing.manual_profit, marketplace.id)
+            price_mode, manual_profit = "MANUAL", listing.manual_profit
         else:
             price = pricing_service.calculate_price(
                 cost=supplier_cost,
@@ -346,6 +429,8 @@ class ListingService:
 
                 listing.status = target_status
                 listing.selling_price = price
+                listing.price_mode = price_mode
+                listing.manual_profit = manual_profit
                 listing.listed_qty = quantity
                 listing.last_updated_at = now
                 self.db.commit()
@@ -503,6 +588,8 @@ class ListingService:
                     external_listing_id=adapter_result["external_listing_id"],
                     status=effective_status,
                     selling_price=price,
+                    price_mode=price_mode,
+                    manual_profit=manual_profit,
                     listed_qty=quantity,
                     last_updated_at=now
                 )
@@ -511,6 +598,8 @@ class ListingService:
                 listing.external_listing_id = adapter_result["external_listing_id"]
                 listing.status = effective_status
                 listing.selling_price = price
+                listing.price_mode = price_mode
+                listing.manual_profit = manual_profit
                 listing.listed_qty = quantity
                 listing.last_updated_at = now
 
@@ -754,13 +843,9 @@ class ListingService:
                 )
             active_qty = calculated_qty
 
-            # The cost may have risen while it was hidden: never come back below the rules.
-            price = max(listing.selling_price, pricing_service.calculate_price(
-                cost=supplier_cost,
-                product_id=product.id,
-                marketplace_id=listing.marketplace_id,
-                shipping_charge=best_sp.base_shipping_charge
-            ))
+            # The cost may have changed while it was hidden: today's rule price, or
+            # the same profit as the typed price, never below break-even.
+            price = self.target_price(listing, product, best_sp, pricing_service) or listing.selling_price
 
             adapter = self.get_adapter_for_marketplace(listing.marketplace)
             if listing.external_listing_id:
@@ -851,17 +936,12 @@ class ListingService:
         updated = []
         failure = None
         for l in listings:
-            target_price = pricing_service.calculate_price(
-                cost=supplier_cost,
-                product_id=product.id,
-                marketplace_id=l.marketplace_id,
-                shipping_charge=shipping
-            )
-            if freight_unknown:
-                # Without a freight figure, never drop below what staff chose.
+            # Rule price, or the same profit as a typed price; never below break-even.
+            # None = no trustworthy cost: leave the price, only stop selling.
+            target_price = self.target_price(l, product, best_sp, pricing_service)
+            if target_price is not None and freight_unknown:
+                # Without a freight figure, never drop below the current price.
                 target_price = max(target_price, l.selling_price)
-            if not best_sp or target_price <= 0:
-                target_price = None  # no trustworthy cost: leave the price, only stop selling
             target_status = inventory_service.determine_listing_status(
                 marketplace_qty=target_qty,
                 oos_action=oos_action,

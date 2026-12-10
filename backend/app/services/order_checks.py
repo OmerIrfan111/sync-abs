@@ -216,3 +216,27 @@ def explain_error(exc: Exception, who: str, ordering: bool = False) -> str:
     else:
         return text[:600]
     return f"{message} (Technical detail: {text[:300]})"
+
+
+def describe_sync_failure(exc: Exception, supplier_name: str) -> str:
+    """Short, plain-language alert text for a failed catalog sync. Never
+    includes the supplier's raw response (D&H returns whole server stack
+    traces, each with a different id)."""
+    text = str(exc)
+    match = re.search(r"(?:HTTP(?: Error)?\s*|\()([45]\d\d)\b", text)
+    code = int(match.group(1)) if match else None
+    name_match = re.search(r'"errorName"\s*:\s*"([^"]{1,80})"', text)
+    detail = f" ({supplier_name} said: {name_match.group(1)})" if name_match else ""
+    retry = " The sync tries again every 5 minutes by itself, so nothing needs doing unless this keeps happening for several hours."
+    if code in (401, 403):
+        return (f"{supplier_name} refused our login, so its prices and stock are not updating. "
+                f"An administrator needs to check or renew the {supplier_name} connection on the Suppliers page.")
+    if code == 429:
+        return f"{supplier_name} is limiting how often we can ask for data.{retry}"
+    if code and code >= 500:
+        return f"{supplier_name}'s own system had a problem (error {code}){detail}, so prices and stock were not updated this time.{retry}"
+    if code:
+        return f"{supplier_name} rejected our request (error {code}){detail}, so prices and stock were not updated.{retry}"
+    if re.search(r"timed? ?out|connection|unreachable|refused|reset|getaddrinfo|urlopen", text, re.IGNORECASE):
+        return f"Could not reach {supplier_name}, so prices and stock were not updated this time.{retry}"
+    return f"Updating prices and stock from {supplier_name} failed: {text[:200]}"

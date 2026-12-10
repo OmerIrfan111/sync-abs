@@ -166,7 +166,8 @@ def test_supplier_connection(supplier_id: int, db: Session = Depends(get_db)):
         success = adapter.test_connection()
         return {"success": success, "message": f"Live connection to {supplier.name} verified successfully."}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        from app.services.order_checks import explain_error
+        raise HTTPException(status_code=400, detail=explain_error(exc, supplier.name)[:500])
 
 @router.post("/{supplier_id}/sync")
 def sync_supplier(
