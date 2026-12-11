@@ -486,7 +486,22 @@ class ListingService:
 
                 return listing
             except Exception as e:
-                logger.warning(f"Could not update existing listing in-place on {marketplace.name}: {e}. Proceeding to create/sync.")
+                # If the store still has the item, the change was refused:
+                # say so. Listing it again would be a second listing request,
+                # and the price shown here would not be the price on the store.
+                item_exists = None
+                if hasattr(adapter, "get_store_status"):
+                    try:
+                        item_exists = adapter.get_store_status(listing.external_listing_id)["exists"]
+                    except Exception:
+                        item_exists = None
+                if item_exists is not False:
+                    from app.services.order_checks import explain_error
+                    raise ValueError(
+                        f"{marketplace.name} did not accept the update for '{product.sku}', so nothing was "
+                        f"changed. {explain_error(e, marketplace.name)}"
+                    )
+                logger.warning(f"Listing {listing.id} no longer exists on {marketplace.name} ({e}); listing it again.")
 
         # Never send a generic stock placeholder to a real marketplace as if
         # it were this product's photo (a laptop picture on a RAM module).
@@ -1069,3 +1084,74 @@ class ListingService:
 
         self.db.commit()
         return {"active": updated_active, "failed": updated_failed, "still_pending": still_pending}
+
+    # ── What the store itself shows ──
+
+    @staticmethod
+    def _store_alert_prefix(listing: Listing) -> str:
+        return f"'{listing.product.sku}' is not live on {listing.marketplace.name}"
+
+    def check_listing_store_status(self, listing: Listing, adapter=None) -> Optional[Dict[str, Any]]:
+        """Asks the store whether buyers can actually see this listing and saves
+        the answer (store_status / store_problem). Returns None when the store
+        has no way to tell us; raises if the store could not be reached, so a
+        failed check never overwrites the last real answer."""
+        marketplace = listing.marketplace
+        if adapter is None:
+            adapter = self.get_adapter_for_marketplace(marketplace)
+        if not hasattr(adapter, "get_store_status") or not listing.external_listing_id:
+            return None
+        result = adapter.get_store_status(listing.external_listing_id)
+        was_live = listing.store_status in (None, "LIVE")
+        listing.store_status = "LIVE" if result["published"] else ("NOT_FOUND" if not result["exists"] else "NOT_LIVE")
+        listing.store_problem = None if result["published"] else result.get("problem")
+        listing.store_checked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        from app.models.error_log import ErrorLog
+        prefix = self._store_alert_prefix(listing)
+        if listing.store_status == "LIVE":
+            for alert in self.db.query(ErrorLog).filter(
+                ErrorLog.error_type == "LISTING_ERROR", ErrorLog.status == "PENDING",
+                ErrorLog.message.like(f"{prefix}%"),
+            ).all():
+                alert.status = "RESOLVED"
+                alert.resolved_at = datetime.now(timezone.utc)
+        elif was_live:
+            from app.services.alerts_service import raise_alert
+            advice = ""
+            if "pricing rule" in (listing.store_problem or "").lower():
+                advice = (" Walmart thinks the price is too high compared with what it sees elsewhere. "
+                          "Lower the price on Your Online Stores; Walmart checks it again after a price change.")
+            raise_alert(self.db, "LISTING_ERROR", f"{prefix}: {listing.store_problem}{advice}")
+        self.db.commit()
+        return result
+
+    def check_store_statuses(self, limit: int = 100) -> Dict[str, int]:
+        """Regular check (with the pending-listing task) of listings we think
+        are live, oldest-checked first, so the app never says 'listed' for
+        something the store has taken down."""
+        from sqlalchemy import nullsfirst
+        listings = (
+            self.db.query(Listing)
+            .filter(Listing.status == "ACTIVE", Listing.external_listing_id.isnot(None))
+            .order_by(nullsfirst(Listing.store_checked_at.asc()))
+            .limit(limit)
+            .all()
+        )
+        counts = {"live": 0, "not_live": 0, "not_checked": 0}
+        adapters: Dict[int, Any] = {}
+        for listing in listings:
+            try:
+                if listing.marketplace_id not in adapters:
+                    adapters[listing.marketplace_id] = self.get_adapter_for_marketplace(listing.marketplace)
+                result = self.check_listing_store_status(listing, adapters[listing.marketplace_id])
+            except Exception as exc:
+                logger.warning(f"Could not check store status for listing {listing.id}: {exc}")
+                result = None
+            if result is None:
+                counts["not_checked"] += 1
+            elif result["published"]:
+                counts["live"] += 1
+            else:
+                counts["not_live"] += 1
+        return counts

@@ -279,11 +279,12 @@ class DAndHAdapter(SupplierAdapter):
 
         try:
             while len(products) < max_products and has_next and time.time() < deadline:
+                # No countryOfOrigin filter: it is where the item was MADE, so
+                # "US" returned only US-made products and hid most of D&H's
+                # catalog, e.g. nearly every webcam (made in CN/VN/KH).
+                # Verified live 2026-12-11. scrollId gives deterministic
+                # pagination on its own (sortOrder times out server-side).
                 params = {
-                    "countryOfOrigin": "US",
-                    # Note: combining sortOrder with countryOfOrigin causes D&H's
-                    # API to time out server-side; omitted since scrollId already
-                    # gives deterministic pagination without it.
                     "pageSize": page_size
                 }
                 if scroll_id:

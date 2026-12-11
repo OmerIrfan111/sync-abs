@@ -112,7 +112,7 @@ def test_walmart_update_inventory_and_price():
     with patch.object(adapter, "_request", return_value={"status": "OK"}) as mock_req:
         res_price = adapter.update_price("SKU-123", "SKU-123", Decimal("29.99"))
         assert res_price is True
-        mock_req.assert_called_with("/v3/prices", method="PUT", json_data={
+        mock_req.assert_called_with("/v3/price", method="PUT", json_data={
             "sku": "SKU-123",
             "pricing": [
                 {

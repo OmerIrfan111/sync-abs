@@ -69,7 +69,7 @@ export default function CatalogPage() {
   const [marketplaces, setMarketplaces] = useState<any[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<number>(1);
   const [existingListingsMap, setExistingListingsMap] = useState<
-    Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string }[]>
+    Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string; store_status?: string | null; store_problem?: string | null }[]>
   >({});
   const [drawerCustomPrice, setDrawerCustomPrice] = useState<string>("");
   const [drawerCustomTitle, setDrawerCustomTitle] = useState<string>("");
@@ -139,7 +139,7 @@ export default function CatalogPage() {
         )
       );
       const items = [first, ...rest].flatMap((r) => r.items);
-      const map: Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string }[]> = {};
+      const map: Record<number, { id: number; marketplace_id: number; marketplace_name: string; status: string; selling_price: number; price_mode?: string; store_status?: string | null; store_problem?: string | null }[]> = {};
       items.forEach((l) => {
         if (!map[l.product_id]) map[l.product_id] = [];
         map[l.product_id].push({
@@ -149,6 +149,8 @@ export default function CatalogPage() {
           status: l.status,
           selling_price: Number(l.selling_price || 0),
           price_mode: l.price_mode,
+          store_status: l.store_status,
+          store_problem: l.store_problem,
         });
       });
       setExistingListingsMap(map);
@@ -1240,12 +1242,27 @@ export default function CatalogPage() {
                   <div className="p-3 bg-gray-50 rounded-lg border border-gray-200">
                     <span className="text-xs font-semibold text-[#1a1a1a] block mb-1.5">Already Listed On:</span>
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {live.map((l) => (
-                        <span key={l.id} className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                          {l.marketplace_name} ({l.status === "ACTIVE" ? "Live" : "Hidden"}) - ${l.selling_price.toFixed(2)}
-                        </span>
-                      ))}
+                      {live.map((l) => {
+                        const notShowing = l.status === "ACTIVE" && (l.store_status === "NOT_LIVE" || l.store_status === "NOT_FOUND");
+                        return (
+                          <span
+                            key={l.id}
+                            className={`text-[11px] font-medium px-2 py-0.5 rounded border ${
+                              notShowing ? "bg-rose-50 text-rose-800 border-rose-200" : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                            }`}
+                          >
+                            {l.marketplace_name} ({notShowing ? `Not showing on ${l.marketplace_name}` : l.status === "ACTIVE" ? "Live" : "Hidden"}) - ${l.selling_price.toFixed(2)}
+                          </span>
+                        );
+                      })}
                     </div>
+                    {live
+                      .filter((l) => l.status === "ACTIVE" && (l.store_status === "NOT_LIVE" || l.store_status === "NOT_FOUND"))
+                      .map((l) => (
+                        <p key={`problem-${l.id}`} className="text-[11px] text-rose-800 mt-1.5 leading-snug">
+                          {l.marketplace_name}: {l.store_problem || "the store is not showing this item to buyers."}
+                        </p>
+                      ))}
                   </div>
                 );
               })()}

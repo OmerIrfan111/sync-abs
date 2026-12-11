@@ -54,6 +54,9 @@ def list_listings(
             selling_price=l.selling_price,
             price_mode="MANUAL" if l.price_mode == "MANUAL" else "RULE",
             manual_profit=l.manual_profit,
+            store_status=l.store_status,
+            store_problem=l.store_problem,
+            store_checked_at=l.store_checked_at,
             listed_qty=l.listed_qty,
             handling_days=l.handling_days,
             last_updated_at=l.last_updated_at,
@@ -109,6 +112,13 @@ def get_real_listing_status(listing_id: int, db: Session = Depends(get_db)):
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Could not reach {marketplace.name} to check feed status: {exc}")
 
+    if hasattr(adapter, "get_store_status") and l.external_listing_id:
+        try:
+            store = service.check_listing_store_status(l, adapter)
+            return {"check_method": "store_status", "result": store}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Could not reach {marketplace.name} to check listing status: {exc}")
+
     try:
         live_result = adapter.get_listing(l.external_listing_id)
         return {"check_method": "listing_lookup", "result": live_result}
@@ -133,6 +143,9 @@ def get_listing(listing_id: int, db: Session = Depends(get_db)):
         selling_price=l.selling_price,
         price_mode="MANUAL" if l.price_mode == "MANUAL" else "RULE",
         manual_profit=l.manual_profit,
+        store_status=l.store_status,
+        store_problem=l.store_problem,
+        store_checked_at=l.store_checked_at,
         listed_qty=l.listed_qty,
         handling_days=l.handling_days,
         last_updated_at=l.last_updated_at,
@@ -167,6 +180,9 @@ def publish_listing(payload: ListingPublishRequest, db: Session = Depends(get_db
             selling_price=listing.selling_price,
             price_mode="MANUAL" if listing.price_mode == "MANUAL" else "RULE",
             manual_profit=listing.manual_profit,
+            store_status=listing.store_status,
+            store_problem=listing.store_problem,
+            store_checked_at=listing.store_checked_at,
             listed_qty=listing.listed_qty,
             handling_days=listing.handling_days,
             last_updated_at=listing.last_updated_at,
@@ -204,6 +220,9 @@ def update_listing(listing_id: int, payload: ListingUpdate, db: Session = Depend
             selling_price=updated.selling_price,
             price_mode="MANUAL" if updated.price_mode == "MANUAL" else "RULE",
             manual_profit=updated.manual_profit,
+            store_status=updated.store_status,
+            store_problem=updated.store_problem,
+            store_checked_at=updated.store_checked_at,
             listed_qty=updated.listed_qty,
             handling_days=updated.handling_days,
             last_updated_at=updated.last_updated_at,
@@ -230,6 +249,9 @@ def reactivate_listing(listing_id: int, db: Session = Depends(get_db)):
             selling_price=reactivated.selling_price,
             price_mode="MANUAL" if reactivated.price_mode == "MANUAL" else "RULE",
             manual_profit=reactivated.manual_profit,
+            store_status=reactivated.store_status,
+            store_problem=reactivated.store_problem,
+            store_checked_at=reactivated.store_checked_at,
             listed_qty=reactivated.listed_qty,
             handling_days=reactivated.handling_days,
             last_updated_at=reactivated.last_updated_at,
@@ -267,6 +289,9 @@ def sync_listing(listing_id: int, db: Session = Depends(get_db)):
             selling_price=updated.selling_price,
             price_mode="MANUAL" if updated.price_mode == "MANUAL" else "RULE",
             manual_profit=updated.manual_profit,
+            store_status=updated.store_status,
+            store_problem=updated.store_problem,
+            store_checked_at=updated.store_checked_at,
             listed_qty=updated.listed_qty,
             handling_days=updated.handling_days,
             last_updated_at=updated.last_updated_at,
@@ -293,6 +318,9 @@ def withdraw_listing(listing_id: int, db: Session = Depends(get_db)):
             selling_price=withdrawn.selling_price,
             price_mode="MANUAL" if withdrawn.price_mode == "MANUAL" else "RULE",
             manual_profit=withdrawn.manual_profit,
+            store_status=withdrawn.store_status,
+            store_problem=withdrawn.store_problem,
+            store_checked_at=withdrawn.store_checked_at,
             listed_qty=withdrawn.listed_qty,
             handling_days=withdrawn.handling_days,
             last_updated_at=withdrawn.last_updated_at,

@@ -131,7 +131,12 @@ export default function ListingsPage() {
         `/listings/${listing.id}/real-status`
       );
       const r = res.result || {};
-      if (res.check_method === "feed_status") {
+      if (res.check_method === "store_status") {
+        const store = listing.marketplace_name || "the store";
+        if (r.published) setFeedback(`${store} confirms buyers can see this item.`);
+        else setFeedbackError(`Not showing on ${store}: ${r.problem || "the store is not showing it to buyers."}`);
+        await loadListings();
+      } else if (res.check_method === "feed_status") {
         const feedStatus = r.FeedStatus || r.status || JSON.stringify(r).slice(0, 200);
         setFeedback(`Real status from Walmart's feed (${res.feed_id}): ${feedStatus}`);
       } else if (r.error) {
@@ -285,6 +290,8 @@ export default function ListingsPage() {
                 filteredListings.map((listing) => {
                   const isLive = listing.status === "ACTIVE";
                   const isPaused = listing.status === "PAUSED" || listing.status === "WITHDRAWN";
+                  // We listed it, but the store itself is not showing it (e.g. Walmart unpublished it).
+                  const notShowing = listing.store_status === "NOT_LIVE" || listing.store_status === "NOT_FOUND";
 
                   return (
                     <tr key={listing.id} className="hover:bg-gray-50/60 transition-colors">
@@ -367,7 +374,17 @@ export default function ListingsPage() {
 
                       {/* Status Badge */}
                       <td className="px-4 py-3.5">
-                        {isLive ? (
+                        {isLive && notShowing ? (
+                          <div className="max-w-[260px]">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-medium bg-rose-50 text-rose-800 border border-rose-200">
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500"></span>
+                              <span>Not showing on {listing.marketplace_name || "store"}</span>
+                            </span>
+                            <p className="text-[11px] text-rose-800 mt-1 leading-snug">
+                              {listing.store_problem || "The store is not showing this item to buyers."}
+                            </p>
+                          </div>
+                        ) : isLive ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-800 border border-emerald-200">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>
                             <span>Live on store</span>
@@ -401,7 +418,7 @@ export default function ListingsPage() {
                             <span>{isLive ? "Hide" : "Unhide"}</span>
                           </button>
 
-                          {!isLive && !isPaused && (
+                          {((!isLive && !isPaused) || notShowing) && (
                             <button
                               onClick={() => handleCheckRealStatus(listing)}
                               disabled={checkingStatusId === listing.id}

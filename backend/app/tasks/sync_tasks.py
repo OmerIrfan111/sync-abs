@@ -290,6 +290,9 @@ def reconcile_pending_listings_task():
     db = SessionLocal()
     try:
         result = ListingService(db).reconcile_pending_async_listings()
+        # And ask each store whether the listings we think are live really are
+        # (Walmart can unpublish an item after it was listed).
+        result["store_check"] = ListingService(db).check_store_statuses()
         logger.info(f"Pending listing reconciliation: {result}")
         return result
     finally:

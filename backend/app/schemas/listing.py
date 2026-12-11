@@ -40,6 +40,10 @@ class ListingResponse(BaseModel):
     selling_price: Decimal
     price_mode: str = "RULE"  # "MANUAL" = a price staff typed, kept at the same profit
     manual_profit: Optional[Decimal] = None
+    # What the store itself shows (checked regularly): LIVE, NOT_LIVE or NOT_FOUND.
+    store_status: Optional[str] = None
+    store_problem: Optional[str] = None
+    store_checked_at: Optional[datetime] = None
     listed_qty: int
     handling_days: Optional[int] = None
     last_updated_at: Optional[datetime] = None

@@ -82,6 +82,10 @@ export interface Listing {
   selling_price: number;
   price_mode?: "RULE" | "MANUAL";
   manual_profit?: number | null;
+  // What the store itself shows, checked regularly: LIVE, NOT_LIVE or NOT_FOUND.
+  store_status?: "LIVE" | "NOT_LIVE" | "NOT_FOUND" | null;
+  store_problem?: string | null;
+  store_checked_at?: string | null;
   listed_qty: number;
   last_updated_at?: string;
   created_at: string;

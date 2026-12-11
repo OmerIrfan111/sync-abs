@@ -193,6 +193,40 @@ class LiveWalmartAdapter(MarketplaceAdapter):
                 "error": str(exc),
             }
 
+    def get_store_status(self, sku: str) -> Dict[str, Any]:
+        """Whether Walmart is actually showing this item to buyers, and why not.
+        Walmart can unpublish an item after it was listed (e.g. its pricing
+        rule), so a successful listing feed is not proof it is live.
+        Returns {"exists", "published", "status", "problem"}; raises on a
+        network/API failure so the caller never mistakes 'could not check'
+        for 'not on Walmart'."""
+        try:
+            res = self._request(f"/v3/items/{urllib.parse.quote(str(sku).strip())}", method="GET")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return {"exists": False, "published": False, "status": "NOT_FOUND",
+                        "problem": "Walmart has no item with this SKU."}
+            raise
+        items = res.get("ItemResponse") if isinstance(res, dict) else None
+        item = (items[0] if items else {}) if isinstance(items, list) else (res or {})
+        if not item:
+            return {"exists": False, "published": False, "status": "NOT_FOUND",
+                    "problem": "Walmart has no item with this SKU."}
+        published = (item.get("publishedStatus") or "").upper()
+        lifecycle = (item.get("lifecycleStatus") or "").upper()
+        reasons = (item.get("unpublishedReasons") or {}).get("reason") or []
+        if isinstance(reasons, str):
+            reasons = [reasons]
+        # Walmart marks links as ||text@@@url||; keep just the text.
+        clean = [re.sub(r"\|\|([^@|]*)@@@[^|]*\|\|", r"\1", r).replace("||", "").strip() for r in reasons]
+        is_live = published == "PUBLISHED" and lifecycle in ("", "ACTIVE")
+        problem = None
+        if not is_live:
+            problem = " ".join(c for c in clean if c) or (
+                f"Walmart shows this item as {published.lower() or 'not published'}"
+                + (f" ({lifecycle.lower()})" if lifecycle and lifecycle != "ACTIVE" else "") + ".")
+        return {"exists": True, "published": is_live, "status": published or "UNKNOWN", "problem": problem}
+
     def update_inventory(self, external_listing_id: str, sku: str, quantity: int) -> bool:
         """
         Update live stock quantity for SKU on Walmart Marketplace.
@@ -231,7 +265,9 @@ class LiveWalmartAdapter(MarketplaceAdapter):
             ],
         }
         try:
-            res = self._request("/v3/prices", method="PUT", json_data=payload)
+            # Single-item price update is PUT /v3/price (singular). /v3/prices
+            # returns 404 for every SKU, so no price change ever reached Walmart.
+            res = self._request("/v3/price", method="PUT", json_data=payload)
             logger.info(f"Walmart price updated for SKU {target_sku}: price=${price}")
             return True
         except Exception as exc:
