@@ -105,7 +105,9 @@ def get_real_listing_status(listing_id: int, db: Session = Depends(get_db)):
         .first()
     )
 
-    if feed_log and hasattr(adapter, "get_feed_status"):
+    # The listing feed only says whether the listing request was accepted; once
+    # a listing is past PENDING, ask the store whether buyers can see it.
+    if feed_log and hasattr(adapter, "get_feed_status") and (l.status == "PENDING" or not hasattr(adapter, "get_store_status")):
         try:
             feed_result = adapter.get_feed_status(feed_log.new_value)
             return {"check_method": "feed_status", "feed_id": feed_log.new_value, "result": feed_result}

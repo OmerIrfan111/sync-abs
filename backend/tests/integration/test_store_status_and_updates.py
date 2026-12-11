@@ -182,3 +182,24 @@ def test_dandh_catalog_is_not_limited_to_us_made_items():
          patch("urllib.request.urlopen", side_effect=fake_urlopen):
         adapter.fetch_catalog()
     assert urls and all("countryOfOrigin" not in u for u in urls)
+
+
+def test_check_real_status_asks_the_store_for_a_live_listing(db_session, client):
+    from app.models.sync_log import SyncLog
+    listing = _listing(db_session)
+    db_session.add(SyncLog(product_id=listing.product_id, field_changed="walmart_feed_id", new_value="FEED1"))
+    db_session.commit()
+
+    class Store:
+        def get_feed_status(self, feed_id):
+            return {"feedStatus": "PROCESSED", "itemsSucceeded": 1}
+
+        def get_store_status(self, sku):
+            return {"exists": True, "published": False, "status": "UNPUBLISHED", "problem": "Pricing Rule."}
+
+    with patch.object(ListingService, "get_adapter_for_marketplace", return_value=Store()):
+        res = client.get(f"/api/v1/listings/{listing.id}/real-status")
+    assert res.status_code == 200, res.text
+    assert res.json()["check_method"] == "store_status"
+    db_session.refresh(listing)
+    assert listing.store_status == "NOT_LIVE"
